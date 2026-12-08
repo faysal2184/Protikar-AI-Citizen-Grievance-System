@@ -1,0 +1,135 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+/* ===========================================================================
+   Bangladesh National Flag Civic Theme — design tokens
+   Bottle Green (#006A4E) · Crimson Red (#F42A41) · Crisp White
+   Inspired by a clean, modern Bangladesh government civic portal (DNCRP-style)
+   =========================================================================== */
+@theme {
+  /* Primary — Bottle Green */
+  --color-bd-green: #006A4E;
+  --color-bd-green-hover: #00523C;
+  --color-bd-green-deep: #00412F;
+
+  /* Accent — Crimson Red (use sparingly: hotline, urgent SLA, emergencies) */
+  --color-bd-red: #F42A41;
+  --color-bd-red-hover: #D61F35;
+
+  /* Surfaces */
+  --color-bd-canvas: #F7FAF8;      /* soft off-white / mint secondary sections */
+  --color-bd-mint: #DCFCE7;        /* soft mint footer / info banners */
+  --color-bd-mint-strong: #D1FAE5;
+  --color-bd-border: #D5E8E0;      /* subtle mint hairline border */
+
+  /* Ink */
+  --color-bd-ink: #111827;         /* primary text */
+  --color-bd-ink-soft: #4B5563;    /* secondary text */
+  --color-bd-footer-ink: #064E3B;  /* dark green on mint footer */
+}
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", "Noto Sans Bengali", system-ui, sans-serif;
+    --font-body: "Public Sans", "Noto Sans Bengali", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  body {
+    font-family: var(--font-body);
+    background-color: var(--color-bd-canvas);
+    color: #0f172a;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono, code, pre {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Global, lightweight button micro-interaction: smooth color/transform
+     transitions + a crisp active-press. Layout and colors are untouched. */
+  button {
+    transition: background-color .2s ease, color .2s ease, border-color .2s ease,
+                box-shadow .2s ease, transform .12s ease;
+  }
+  button:not(:disabled):active {
+    transform: translateY(0.5px) scale(0.985);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.leaflet-container {
+  font-family: var(--font-body);
+  z-index: 1;
+}
+
+/* ===========================================================================
+   Clean civic animations & micro-interactions
+   Pure CSS keyframes (transform / opacity / box-shadow only) — GPU-friendly
+   and cheap on low-end devices.
+   =========================================================================== */
+@keyframes bd-float {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-8px); }
+}
+@keyframes bd-float-slow {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50%      { transform: translateY(-12px) rotate(2deg); }
+}
+@keyframes bd-fade-in-up {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes bd-pulse-soft {
+  0%   { box-shadow: 0 0 0 0 rgba(244, 42, 65, 0.45); }
+  70%  { box-shadow: 0 0 0 8px rgba(244, 42, 65, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(244, 42, 65, 0); }
+}
+@keyframes bd-ring-wiggle {
+  0%, 88%, 100% { transform: rotate(0); }
+  90% { transform: rotate(-14deg); }
+  93% { transform: rotate(12deg); }
+  96% { transform: rotate(-8deg); }
+}
+
+.animate-float      { animation: bd-float 4s ease-in-out infinite; }
+.animate-float-slow { animation: bd-float-slow 6s ease-in-out infinite; }
+.animate-fade-in-up { animation: bd-fade-in-up .45s ease-out both; }
+.animate-pulse-soft { animation: bd-pulse-soft 2s cubic-bezier(0.4, 0, 0.6, 1) infinite; }
+.animate-ring-wiggle { animation: bd-ring-wiggle 3s ease-in-out infinite; transform-origin: 50% 20%; }
+
+/* Staggered float delays for floating illustration clusters */
+.anim-delay-100 { animation-delay: .1s; }
+.anim-delay-200 { animation-delay: .2s; }
+.anim-delay-300 { animation-delay: .3s; }
+.anim-delay-500 { animation-delay: .5s; }
+.anim-delay-700 { animation-delay: .7s; }
+
+/* Subtle hover lift for primary action buttons & interactive cards */
+.hover-lift {
+  transition: background-color .2s ease, color .2s ease, transform .2s ease, box-shadow .2s ease;
+}
+.hover-lift:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 24px -14px rgba(0, 106, 78, 0.45);
+}
+
+/* Respect users who prefer reduced motion — disable all decorative motion */
+@media (prefers-reduced-motion: reduce) {
+  .animate-float,
+  .animate-float-slow,
+  .animate-fade-in-up,
+  .animate-pulse-soft,
+  .animate-ring-wiggle {
+    animation: none !important;
+  }
+  .hover-lift:hover { transform: none; }
+  button:not(:disabled):active { transform: none; }
+}
