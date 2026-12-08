@@ -1,0 +1,889 @@
+import dotenv from 'dotenv';
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createServer as createViteServer } from 'vite';
+import { runMultimodalAiTriage } from './src/server/aiTriageService.ts';
+import {
+  authenticateByCredentials,
+  authenticateDemoRole,
+  clearSessionCookie,
+  extractAuthUser,
+  issuePhoneOtp,
+  listRegisteredUsersForAdmin,
+  maskPhone,
+  recoverAccountByOtp,
+  registerAccount,
+  requireAuth,
+  requireRoles,
+  SEEDED_ACCOUNTS,
+  setSessionCookie,
+  signJwt,
+  verifyOfficialAccount,
+  type AuthenticatedRequest,
+} from './src/server/authService.ts';
+import { DOPTOR_SEATS, GIS_JURISDICTIONS, resolveGisJurisdiction } from './src/server/organogram.ts';
+import { workflowStore } from './src/server/workflowEngine.ts';
+import type { FieldProgressStatus, UserRole } from './src/shared/types.ts';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT ?? 3000);
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '15mb' }));
+
+  // Background SLA Escalation Worker (checks every 60s)
+  setInterval(() => {
+    workflowStore.runSlaEscalationSweep();
+  }, 60_000);
+
+  // ===========================================================================
+  // 1. Unified Authentication & RBAC Session Endpoints
+  // ===========================================================================
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = extractAuthUser(req);
+    res.json({
+      user,
+      demoPersonas: SEEDED_ACCOUNTS.map((a) => ({
+        id: a.id,
+        ekid: a.ekid,
+        role: a.role,
+        displayName: a.displayName,
+        departmentBadge: a.departmentBadge,
+        doptorSeatId: a.doptorSeatId,
+        landingRoute: a.landingRoute,
+      })),
+    });
+  });
+
+  app.post('/api/auth/otp/send', (req, res) => {
+    try {
+      const { phone, purpose } = req.body ?? {};
+      if (!phone || (purpose !== 'REGISTER' && purpose !== 'RECOVERY')) {
+        res.status(400).json({ error: 'Valid phone and purpose (REGISTER or RECOVERY) are required.' });
+        return;
+      }
+      const result = issuePhoneOtp(String(phone), purpose);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to issue OTP.' });
+    }
+  });
+
+  app.post('/api/auth/register', (req, res) => {
+    try {
+      const {
+        fullName,
+        phone,
+        email,
+        nidNumber,
+        role,
+        password,
+        confirmPassword,
+        otpCode,
+        department,
+        doptorSeatId,
+        employeeId,
+      } = req.body ?? {};
+
+      const { account, user } = registerAccount({
+        fullName: String(fullName ?? ''),
+        phone: String(phone ?? ''),
+        email: email ? String(email) : undefined,
+        nidNumber: String(nidNumber ?? ''),
+        role: (role ?? 'CITIZEN') as UserRole,
+        password: String(password ?? ''),
+        confirmPassword: String(confirmPassword ?? ''),
+        otpCode: String(otpCode ?? ''),
+        department: department ? String(department) : undefined,
+        doptorSeatId: doptorSeatId ? String(doptorSeatId) : undefined,
+        employeeId: employeeId ? String(employeeId) : undefined,
+      });
+
+      if (account.role === 'CITIZEN' && account.citizenUctHash) {
+        workflowStore.registerCitizenIdentity({
+          uctToken: account.userId,
+          citizenUctHash: account.citizenUctHash,
+          displayName: account.displayName,
+          nidMasked: account.nidMasked,
+          phoneMasked: maskPhone(account.phone),
+          credibilityScore: 90,
+          falseStrikeCount: 0,
+          requiresPreModeration: false,
+        });
+      }
+
+      workflowStore.logSystemLifecycleEvent({
+        actorEkid: account.ekid,
+        actorRole: account.role,
+        eventType: 'EKID_ACCOUNT_REGISTERED',
+        payload: {
+          userId: account.userId,
+          role: account.role,
+          accountStatus: account.accountStatus,
+          department: account.department,
+          doptorSeatId: account.doptorSeatId,
+        },
+      });
+
+      res.status(201).json({
+        user,
+        userId: account.userId,
+        ekid: account.ekid,
+        accountStatus: account.accountStatus,
+        isVerified: account.isVerified,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Registration failed.' });
+    }
+  });
+
+  app.post('/api/auth/recover', (req, res) => {
+    try {
+      const { phone, otpCode, newPassword } = req.body ?? {};
+      const recovered = recoverAccountByOtp({
+        phone: String(phone ?? ''),
+        otpCode: String(otpCode ?? ''),
+        newPassword: String(newPassword ?? ''),
+      });
+      workflowStore.logSystemLifecycleEvent({
+        actorEkid: recovered.ekid,
+        actorRole: recovered.role,
+        eventType: 'EKID_CREDENTIAL_RECOVERED_OTP',
+        payload: { userId: recovered.userId },
+      });
+      res.json({ ok: true, ...recovered });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Account recovery failed.' });
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const { userId, password } = req.body ?? {};
+    if (!userId || !password) {
+      res.status(400).json({ error: 'Verified User ID / ekID and password are required.' });
+      return;
+    }
+    const authResult = authenticateByCredentials(String(userId), String(password));
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
+      return;
+    }
+    const token = signJwt(authResult.user);
+    setSessionCookie(res, token);
+    res.json({ user: authResult.user, token });
+  });
+
+  app.post('/api/auth/demo-login', (req, res) => {
+    const { role } = req.body ?? {};
+    const user = authenticateDemoRole(role as UserRole);
+    if (!user) {
+      res.status(400).json({ error: 'Unknown demo role requested.' });
+      return;
+    }
+    const token = signJwt(user);
+    setSessionCookie(res, token);
+    res.json({ user, token });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  // ===========================================================================
+  // 2. Authenticated Bootstrap & State Snapshot
+  // ===========================================================================
+
+  app.get('/api/bootstrap', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.authUser!;
+    // Mask whistleblower identity from field/officer roles and other citizens
+    const complaints = workflowStore.complaints.map((c) => {
+      const shouldMask =
+        c.isAnonymous &&
+        (['FIELD_WORKER', 'DEPT_OFFICER'].includes(user.role) ||
+          (user.role === 'CITIZEN' && c.citizenUctHash !== user.citizenUctHash));
+      if (shouldMask) {
+        return {
+          ...c,
+          citizenUctHash: 'REDACTED_WHISTLEBLOWER',
+          citizenMaskedLabel: `Whistleblower · ${c.citizenUctHash.slice(0, 8)}`,
+        };
+      }
+      return c;
+    });
+
+    res.json({
+      user,
+      citizens: Array.from(workflowStore.citizens.values()),
+      doptorSeats: Object.values(DOPTOR_SEATS),
+      departments: workflowStore.departments,
+      aiConfig: workflowStore.aiConfig,
+      gisJurisdictions: GIS_JURISDICTIONS,
+      complaints,
+      clusters: workflowStore.clusters,
+      crisisZones: workflowStore.crisisZones,
+      auditLogs: workflowStore.auditLogs.slice(-100).reverse(),
+      auditIntegrity: workflowStore.verifyAuditChain(),
+      esbOutbox: workflowStore.esbOutbox,
+      registeredUsers: user.role === 'SYSTEM_ADMIN' ? listRegisteredUsersForAdmin() : [],
+    });
+  });
+
+  // ===========================================================================
+  // 2b. Geocode Reverse (GPS -> Address) & Manual Address Search
+  // ===========================================================================
+
+  app.get('/api/geocode/reverse', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      res.status(400).json({ error: 'Valid lat and lng query parameters are required.' });
+      return;
+    }
+
+    const gis = resolveGisJurisdiction(lat, lng);
+    const fallbackAddress = `${gis.nameEn} (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`;
+      const upstream = await fetch(url, {
+        headers: {
+          'User-Agent': 'NagorikProtikar-BD/1.0',
+          'Accept-Language': 'en,bn',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (upstream.ok) {
+        const json = (await upstream.json()) as {
+          display_name?: string;
+          address?: Record<string, string | undefined>;
+        };
+        const a = json.address ?? {};
+        const parts = [
+          a.road || a.pedestrian || a.residential,
+          a.neighbourhood || a.suburb || a.quarter || a.village,
+          a.city_district || a.town || a.city || a.county,
+          a.postcode,
+        ].filter((v): v is string => Boolean(v && v.trim()));
+        const formatted = parts.length > 0 ? parts.join(', ') : json.display_name || fallbackAddress;
+        res.json({ address: formatted, source: 'nominatim' });
+        return;
+      }
+    } catch {
+      // Fallback gracefully to local GIS zone resolution
+    }
+
+    res.json({ address: fallbackAddress, source: 'gis-fallback' });
+  });
+
+  app.get('/api/geocode/search', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const q = String(req.query.q ?? '').trim();
+    if (q.length < 2) {
+      res.json({ results: [] });
+      return;
+    }
+
+    const localPlaces: Array<{ label: string; lat: number; lng: number }> = [
+      ...GIS_JURISDICTIONS.map((j) => ({
+        label: j.nameEn,
+        lat: j.centerLat,
+        lng: j.centerLng,
+      })),
+      { label: 'Mirpur-10 Circle, Ward-14, Dhaka', lat: 23.8069, lng: 90.3687 },
+      { label: 'Dhanmondi Road 27, DSCC Zone-1, Dhaka', lat: 23.7461, lng: 90.3742 },
+      { label: 'Hemayetpur Link Road, Savar, Dhaka', lat: 23.8583, lng: 90.2667 },
+      { label: 'Uttara Sector 9, Dhaka', lat: 23.8759, lng: 90.3795 },
+      { label: 'Motijheel Commercial Area, Dhaka', lat: 23.733, lng: 90.4172 },
+      { label: 'Gulshan-2 Circle, Dhaka', lat: 23.7949, lng: 90.4143 },
+      { label: 'Agrabad Commercial Area, Chattogram', lat: 22.3249, lng: 91.8126 },
+      { label: 'Zindabazar Point, Sylhet', lat: 24.8949, lng: 91.8687 },
+    ];
+
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=bd&limit=5&q=${encodeURIComponent(q)}`;
+      const upstream = await fetch(url, {
+        headers: {
+          'User-Agent': 'NagorikProtikar-BD/1.0',
+          'Accept-Language': 'en,bn',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (upstream.ok) {
+        const list = (await upstream.json()) as Array<{
+          display_name?: string;
+          lat?: string;
+          lon?: string;
+        }>;
+        const results = list
+          .map((item) => ({
+            label: item.display_name ?? '',
+            lat: Number(item.lat),
+            lng: Number(item.lon),
+          }))
+          .filter((item) => item.label && Number.isFinite(item.lat) && Number.isFinite(item.lng));
+        if (results.length > 0) {
+          res.json({ results });
+          return;
+        }
+      }
+    } catch {
+      // Fallback to local Bangladesh directory
+    }
+
+    const ql = q.toLowerCase();
+    const matched = localPlaces.filter((p) => p.label.toLowerCase().includes(ql)).slice(0, 5);
+    res.json({ results: matched.length > 0 ? matched : localPlaces.slice(0, 4) });
+  });
+
+  // ===========================================================================
+  // 3. Citizen Intake & Multimodal AI Triage
+  // ===========================================================================
+
+  app.post(
+    '/api/ai/triage',
+    requireRoles(['CITIZEN', 'TRIAGE_OFFICER', 'SYSTEM_ADMIN']),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { rawText, lat, lng, imageBase64, imageMimeType, clarificationAnswer } = req.body ?? {};
+        if (!rawText || typeof lat !== 'number' || typeof lng !== 'number') {
+          res.status(400).json({ error: 'rawText, lat, and lng are required.' });
+          return;
+        }
+        const triage = await runMultimodalAiTriage({
+          rawText: String(rawText),
+          lat,
+          lng,
+          imageBase64,
+          imageMimeType,
+          clarificationAnswer,
+        });
+        res.json(triage);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'AI Triage failed';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  // Lightweight, text-only routing preview ("AI Check") — runs the JanataVoice-BD
+  // triage pipeline and returns the result WITHOUT creating a complaint.
+  app.post(
+    '/api/triage/preview',
+    requireRoles(['CITIZEN', 'TRIAGE_OFFICER', 'SYSTEM_ADMIN']),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { complaint_text, area_type, language_style, lat, lng } = req.body ?? {};
+        if (!complaint_text || typeof complaint_text !== 'string' || !complaint_text.trim()) {
+          res.status(400).json({ error: 'complaint_text is required.' });
+          return;
+        }
+        const triage = await runMultimodalAiTriage({
+          rawText: String(complaint_text),
+          lat: typeof lat === 'number' ? lat : undefined,
+          lng: typeof lng === 'number' ? lng : undefined,
+          areaType: typeof area_type === 'string' ? area_type : undefined,
+          languageStyle: typeof language_style === 'string' ? language_style : undefined,
+        });
+        res.json(triage);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'AI Triage preview failed';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/intake',
+    requireRoles(['CITIZEN', 'TRIAGE_OFFICER', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const user = req.authUser!;
+        const { citizenUctHash, isAnonymous, intakeChannel, rawText, voiceTranscript, lat, lng, locationLabel, evidenceUrls, triage } =
+          req.body ?? {};
+        if (!rawText || typeof lat !== 'number' || typeof lng !== 'number' || !triage) {
+          res.status(400).json({ error: 'Missing required intake fields or AI triage result.' });
+          return;
+        }
+        const isSafeMediaUrl = (u: unknown): u is string =>
+          typeof u === 'string' &&
+          (u.startsWith('/src/assets/') || u.startsWith('https://') || u.startsWith('data:image/'));
+        const safeEvidence = Array.isArray(evidenceUrls) ? evidenceUrls.filter(isSafeMediaUrl) : [];
+        const effectiveHash = user.citizenUctHash ?? citizenUctHash;
+        const result = workflowStore.intakeFromTriage({
+          citizenUctHash: effectiveHash,
+          actorEkid: user.ekid,
+          isAnonymous: Boolean(isAnonymous),
+          intakeChannel: intakeChannel ?? 'WEB_PORTAL',
+          rawText,
+          voiceTranscript: voiceTranscript ? String(voiceTranscript) : undefined,
+          lat,
+          lng,
+          locationLabel: typeof locationLabel === 'string' && locationLabel.trim() ? locationLabel.trim().slice(0, 220) : undefined,
+          evidenceUrls: safeEvidence,
+          triage,
+        });
+        res.status(201).json(result);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Intake creation failed' });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 4. Triage Officer & Arbitration Endpoints
+  // ===========================================================================
+
+  app.post(
+    '/api/complaints/:id/triage-route',
+    requireRoles(['TRIAGE_OFFICER', 'DEPT_HEAD', 'CABINET', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const {
+          targetSeatId,
+          urgencyTier,
+          agencyCode,
+          splitSecondAgencyCode,
+          splitSecondSeatId,
+          splitSecondTitle,
+        } = req.body ?? {};
+        const result = workflowStore.triageReviewAndRoute({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          targetSeatId,
+          urgencyTier,
+          agencyCode,
+          splitSecondAgencyCode,
+          splitSecondSeatId,
+          splitSecondTitle,
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Triage routing failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/:id/arbitrate',
+    requireRoles(['TRIAGE_OFFICER', 'DEPT_HEAD', 'CABINET', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { bindingSeatId, markUnfounded, decisionNote } = req.body ?? {};
+        const updated = workflowStore.resolveArbitration({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          bindingSeatId: bindingSeatId ?? 'EXEC_ENG_WASA_MODS4',
+          markUnfounded: Boolean(markUnfounded),
+          decisionNote: decisionNote || 'Binding jurisdiction directive issued.',
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Arbitration failed' });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 5. Department Officer (GRO) & Field Worker Execution Endpoints
+  // ===========================================================================
+
+  app.post(
+    '/api/complaints/:id/assign-field',
+    requireRoles(['DEPT_OFFICER', 'DEPT_HEAD', 'TRIAGE_OFFICER', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { fieldSeatId } = req.body ?? {};
+        const updated = workflowStore.assignToFieldWorker({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          fieldSeatId: fieldSeatId ?? 'FIELD_WASA_MIRPUR',
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Assignment failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/:id/start',
+    requireRoles(['FIELD_WORKER', 'DEPT_OFFICER', 'DEPT_HEAD', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const updated = workflowStore.startWork(req.params.id, req.authUser!);
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to start work' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/:id/field-status',
+    requireRoles(['FIELD_WORKER', 'DEPT_OFFICER', 'DEPT_HEAD', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { fieldStatus, note } = req.body ?? {};
+        const allowed: FieldProgressStatus[] = ['ASSIGNED', 'EN_ROUTE', 'ON_SITE_WORKING', 'BLOCKED'];
+        if (!allowed.includes(fieldStatus)) {
+          res.status(400).json({ error: 'Invalid field status transition.' });
+          return;
+        }
+        const updated = workflowStore.updateFieldProgress({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          fieldStatus,
+          note: note ? String(note) : undefined,
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Status update failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/:id/transfer',
+    requireRoles(['DEPT_OFFICER', 'FIELD_WORKER', 'DEPT_HEAD', 'TRIAGE_OFFICER', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { fromSeatId, toSeatId, rationale } = req.body ?? {};
+        const updated = workflowStore.transferComplaint({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          fromSeatId: fromSeatId ?? req.authUser!.doptorSeatId ?? 'EXEC_ENG_WASA_MODS4',
+          toSeatId,
+          rationale: rationale || 'Jurisdiction realignment requested',
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(409).json({ error: err instanceof Error ? err.message : 'Transfer rejected' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/:id/resolve',
+    requireRoles(['FIELD_WORKER', 'DEPT_OFFICER', 'DEPT_HEAD', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { supervisorSignedBySeatId, afterPhotoUrl, afterLat, afterLng, workSummary } =
+          req.body ?? {};
+        const safeAfterPhoto =
+          typeof afterPhotoUrl === 'string' &&
+          (afterPhotoUrl.startsWith('/src/assets/') ||
+            afterPhotoUrl.startsWith('https://') ||
+            afterPhotoUrl.startsWith('data:image/'))
+            ? afterPhotoUrl
+            : '/src/assets/images/evidence_repaired_road_1795370129487.jpg';
+        const updated = workflowStore.submitResolutionReport({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          supervisorSignedBySeatId: supervisorSignedBySeatId ?? 'EXEC_ENG_WASA_MODS4',
+          afterPhotoUrl: safeAfterPhoto,
+          afterLat: Number(afterLat),
+          afterLng: Number(afterLng),
+          workSummary,
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(422).json({ error: err instanceof Error ? err.message : 'Resolution rejected' });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 6. Two-Key Citizen Verification
+  // ===========================================================================
+
+  app.post(
+    '/api/complaints/:id/verify',
+    requireRoles(['CITIZEN', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { verdict, rejectionReason, rejectionPhotoUrl } = req.body ?? {};
+        const updated = workflowStore.submitCitizenVerification({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          verdict,
+          rejectionReason,
+          rejectionPhotoUrl,
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Verification failed' });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 7. Officer Fairness (e-GP Hold Request/Approval & 48h Right of Reply)
+  // ===========================================================================
+
+  app.post(
+    '/api/complaints/:id/procurement-hold',
+    requireRoles(['DEPT_OFFICER', 'DEPT_HEAD', 'CABINET', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { holdReasonCode, holdReferenceId } = req.body ?? {};
+        const updated = workflowStore.requestProcurementHold({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          holdReasonCode: holdReasonCode ?? 'EGP_TENDER_REQUIRED',
+          holdReferenceId: holdReferenceId ?? '',
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Hold request failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/:id/procurement-decide',
+    requireRoles(['DEPT_HEAD', 'CABINET', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { approve, note } = req.body ?? {};
+        const updated = workflowStore.decideProcurementHold({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          approve: Boolean(approve),
+          note,
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Decision failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/:id/rebuttal',
+    requireRoles(['DEPT_OFFICER', 'FIELD_WORKER', 'DEPT_HEAD', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { rebuttalNote, rebuttalUrl } = req.body ?? {};
+        const updated = workflowStore.submitOfficerRebuttal({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          rebuttalNote,
+          rebuttalUrl,
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Rebuttal failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/:id/adjudicate-rebuttal',
+    requireRoles(['DEPT_HEAD', 'CABINET', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { upholdOfficer, note } = req.body ?? {};
+        const updated = workflowStore.adjudicateRebuttal({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          upholdOfficer: Boolean(upholdOfficer),
+          note: note ?? 'Adjudicated by Department Head',
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Adjudication failed' });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 8. SLA Simulation, Cabinet Directives, Disaster Crisis, & Admin Config
+  // ===========================================================================
+
+  app.post(
+    '/api/complaints/:id/simulate-breach',
+    requireRoles(['DEPT_OFFICER', 'DEPT_HEAD', 'CABINET', 'TRIAGE_OFFICER', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const updated = workflowStore.forceSimulateSlaBreach(req.params.id, req.authUser!);
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Simulation failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/complaints/:id/cabinet-directive',
+    requireRoles(['CABINET', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { directive, targetSeatId } = req.body ?? {};
+        const updated = workflowStore.issueCabinetDirective({
+          complaintId: req.params.id,
+          actor: req.authUser!,
+          directive: directive || 'Immediate Cabinet remedial action ordered.',
+          targetSeatId,
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Directive failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/crisis/toggle',
+    requireRoles(['CABINET', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { zoneId, activate } = req.body ?? {};
+        const zone = workflowStore.toggleCrisisMode({
+          zoneId,
+          activate: Boolean(activate),
+          actor: req.authUser!,
+        });
+        res.json(zone);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Crisis toggle failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/seats/:seatId',
+    requireRoles(['DEPT_HEAD', 'SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { isVacant, incumbentOfficerName } = req.body ?? {};
+        const updated = workflowStore.updateSeatAssignment({
+          seatId: req.params.seatId,
+          actor: req.authUser!,
+          isVacant: Boolean(isVacant),
+          incumbentOfficerName: incumbentOfficerName ? String(incumbentOfficerName) : null,
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Seat update failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/departments/:code',
+    requireRoles(['SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { enabled, esbTier, webhookUrl } = req.body ?? {};
+        const updated = workflowStore.updateDepartmentConnector({
+          code: req.params.code,
+          actor: req.authUser!,
+          enabled,
+          esbTier,
+          webhookUrl,
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Department update failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/users/:id/verify',
+    requireRoles(['SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const { approve, doptorSeatId } = req.body ?? {};
+        const updated = verifyOfficialAccount({
+          targetId: req.params.id,
+          approve: Boolean(approve),
+          doptorSeatId: doptorSeatId ? String(doptorSeatId) : undefined,
+        });
+        workflowStore.logSystemLifecycleEvent({
+          actorEkid: req.authUser!.ekid,
+          actorRole: req.authUser!.role,
+          eventType: approve ? 'OFFICIAL_ACCOUNT_VERIFIED' : 'OFFICIAL_ACCOUNT_SUSPENDED',
+          payload: {
+            targetUserId: updated.userId,
+            role: updated.role,
+            doptorSeatId: updated.doptorSeatId,
+            accountStatus: updated.accountStatus,
+          },
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Verification failed' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/ai-config',
+    requireRoles(['SYSTEM_ADMIN']),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const updated = workflowStore.updateAiConfig({
+          ...req.body,
+          actor: req.authUser!,
+        });
+        res.json(updated);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'AI config update failed' });
+      }
+    }
+  );
+
+  app.get('/api/specs', requireAuth, (_req, res) => {
+    const readSafe = (rel: string) => {
+      try {
+        return fs.readFileSync(path.resolve(process.cwd(), rel), 'utf-8');
+      } catch {
+        return '';
+      }
+    };
+    res.json({
+      prismaSchema: readSafe('prisma/schema.prisma'),
+      prismaSeed: readSafe('prisma/seed.ts'),
+      sqlSchema: readSafe('database/migrations/001_init_postgis_grievance_schema.sql'),
+      openApiYaml: readSafe('contracts/openapi-v1.yaml'),
+      webhookSchemaJson: readSafe('contracts/webhook-events.schema.json'),
+      dockerComposeYaml: readSafe('docker-compose.yml'),
+    });
+  });
+
+  // Mount Vite middlewares in dev or serve dist/ in production
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Nagorik Protikar server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

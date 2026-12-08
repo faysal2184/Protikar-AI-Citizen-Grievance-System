@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://api.grievance.gov.bd/schemas/esb-webhook-event.v1.json",
+  "title": "National Grievance ESB Canonical Webhook Event",
+  "description": "Bi-directional event envelope for Tier-1 REST/GraphQL (GRS, D-Nothi, 999, DESCO/DPDC, WASA, BRTA, DNCC/DSCC) and Tier-2 RPA Bridge adapters.",
+  "type": "object",
+  "required": [
+    "event_id",
+    "event_type",
+    "occurred_at",
+    "esb_tier",
+    "target_agency",
+    "ticket",
+    "seat_routing",
+    "spatial_context",
+    "hmac_sha256_signature"
+  ],
+  "properties": {
+    "event_id": { "type": "string", "format": "uuid" },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "TICKET_ROUTED",
+        "TICKET_TRANSFERRED",
+        "ARBITRATION_LOCKED",
+        "PROCUREMENT_HOLD_PLACED",
+        "RESOLUTION_PENDING_CITIZEN_VERIFY",
+        "CITIZEN_REJECTED_REOPENED",
+        "SLA_WARNING_80_PERCENT",
+        "SLA_BREACHED_ESCALATED",
+        "CRISIS_P1_EMERGENCY_STREAM",
+        "TICKET_CLOSED"
+      ]
+    },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "esb_tier": { "type": "integer", "enum": [1, 2, 3] },
+    "target_agency": {
+      "type": "string",
+      "enum": ["GRS", "D_NOTHI", "999_POLICE", "FIRE_SERVICE", "DESCO", "DPDC", "DHAKA_WASA", "BRTA", "DNCC", "DSCC", "LGED", "RHD"]
+    },
+    "ticket": {
+      "type": "object",
+      "required": ["id", "tracking_code", "status", "urgency_tier", "sla_deadline_at"],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "parent_case_id": { "type": ["string", "null"], "format": "uuid" },
+        "master_cluster_id": { "type": ["string", "null"], "format": "uuid" },
+        "tracking_code": { "type": "string" },
+        "status": { "type": "string" },
+        "urgency_tier": { "type": "string" },
+        "transfer_count": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "is_anonymous_whistleblower": { "type": "boolean" },
+        "sla_deadline_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "seat_routing": {
+      "type": "object",
+      "required": ["doptor_office_id", "doptor_seat_id", "role_level"],
+      "properties": {
+        "doptor_office_id": { "type": "string" },
+        "doptor_seat_id": { "type": "string" },
+        "role_level": { "type": "string" },
+        "vacant_fallback_applied": { "type": "boolean" }
+      }
+    },
+    "spatial_context": {
+      "type": "object",
+      "required": ["lat", "lng", "h3_hex_index", "admin_geo_code"],
+      "properties": {
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "h3_hex_index": { "type": "string" },
+        "admin_geo_code": { "type": "string" },
+        "utility_polygon_code": { "type": "string" }
+      }
+    },
+    "hmac_sha256_signature": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

@@ -1,0 +1,24 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+
+.env
+.env.local
+.env*
+!.env.example
+
+# AI service: local model weights and virtualenv are never committed
+ai_service/models/
+ai_service/.venv/
+*.joblib
+**/__pycache__/
+*.pyc
+
+# AI Studio workspace state
+.aistudio/
+
+# Generated archives
+*.zip

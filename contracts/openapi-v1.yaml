@@ -1,0 +1,212 @@
+openapi: 3.1.0
+info:
+  title: Bangladesh National AI Citizen Grievance & Redress API
+  version: 1.0.0
+  description: |
+    Canonical OpenAPI 3.1 contract for the One-Stop AI Citizen Grievance & Redress System.
+    Covers Citizen myGov/Porichoy SSO, Omnichannel Multimodal AI Triage, Doptor Seat-Based
+    Routing, 2-Hop Transfer Cap & Arbitration, Two-Key Citizen Verification, e-GP Hold,
+    Disaster Crisis Mode (H3), and 3-Tier ESB Interoperability.
+servers:
+  - url: https://api.grievance.gov.bd/v1
+    description: National Production ESB Gateway
+paths:
+  /complaints/intake:
+    post:
+      summary: Submit omnichannel grievance (Bangla, Banglish, English + Photo/Audio)
+      operationId: submitComplaintIntake
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ComplaintIntakeRequest'
+      responses:
+        '201':
+          description: Complaint triaged, clustered, and routed to Doptor seat(s)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ComplaintIntakeResponse'
+        '202':
+          description: AI confidence < 60% — clarifying questions returned prior to ticket creation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClarificationPrompt'
+
+  /complaints/{id}/transfer:
+    post:
+      summary: Contest jurisdiction and transfer ticket (enforces transfer_count <= 2 and 15% SLA window)
+      operationId: transferComplaintSeat
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [from_seat_id, to_seat_id, rationale]
+              properties:
+                from_seat_id: { type: string }
+                to_seat_id: { type: string }
+                rationale: { type: string }
+      responses:
+        '200':
+          description: Ticket transferred or locked into ARBITRATION_LOCKED after 2 hops
+        '409':
+          description: Transfer window expired (>15% SLA elapsed) or arbitration already locked
+
+  /complaints/{id}/procurement-hold:
+    post:
+      summary: Pause SLA clock under PPR 2008 by linking verified e-GP Tender ID or D-Nothi Reference
+      operationId: placeProcurementHold
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seat_id, hold_reason_code, hold_reference_id]
+              properties:
+                seat_id: { type: string }
+                hold_reason_code:
+                  type: string
+                  enum: [EGP_TENDER_REQUIRED, DNOTHI_BUDGET_APPROVAL, INTER_AGENCY_NOC_PENDING]
+                hold_reference_id:
+                  type: string
+                  pattern: '^(eGP-[0-9]{4}-[0-9]+|DNothi-[0-9A-Z-]+)$'
+      responses:
+        '200':
+          description: Ticket transitioned to ON_HOLD_PROCUREMENT
+
+  /complaints/{id}/resolve:
+    post:
+      summary: Field Worker + Supervisor submit geo-tagged After photo (<=100m GPS check) to enter Two-Key verification
+      operationId: submitResolutionReport
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolutionSubmitRequest'
+      responses:
+        '200':
+          description: Moved to PENDING_CITIZEN_VERIFY with 72-hour verification window
+
+  /complaints/{id}/verify:
+    post:
+      summary: Citizen Two-Key verdict (Accept -> CLOSED, or Reject with evidence -> Reopen + Escalate)
+      operationId: submitCitizenVerification
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [citizen_uct_hash, verdict]
+              properties:
+                citizen_uct_hash: { type: string }
+                verdict: { type: string, enum: [ACCEPTED, REJECTED_WITH_EVIDENCE] }
+                rejection_reason: { type: string }
+                rejection_photo_url: { type: string }
+      responses:
+        '200':
+          description: Citizen verdict recorded and audit log hash chained
+
+  /crisis/activate:
+    post:
+      summary: Activate Disaster Crisis Mode on affected polygon, clustering H3 Res-8 hexes and suspending P3/P4 SLAs
+      operationId: activateDisasterCrisisMode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [zone_code, declared_by_seat_id, surge_multiplier]
+              properties:
+                zone_code: { type: string }
+                declared_by_seat_id: { type: string }
+                surge_multiplier: { type: number }
+      responses:
+        '200':
+          description: Crisis mode active; P3/P4 tickets suspended and P1 streamed to 999/Fire/CPP
+
+components:
+  schemas:
+    ComplaintIntakeRequest:
+      type: object
+      required: [citizen_uct_hash, raw_text, lat, lng, intake_channel]
+      properties:
+        citizen_uct_hash: { type: string }
+        is_anonymous: { type: boolean, default: false }
+        intake_channel:
+          type: string
+          enum: [WEB_PORTAL, MOBILE_OFFLINE_SYNC, WHATSAPP_BOT, MESSENGER_BOT, UDC_ASSISTED_DESK, SMS_USSD_DEGRADED]
+        raw_text: { type: string }
+        lat: { type: number }
+        lng: { type: number }
+        image_base64: { type: string }
+        audio_transcript_hint: { type: string }
+
+    ComplaintIntakeResponse:
+      type: object
+      properties:
+        parent_case_id: { type: string, format: uuid }
+        tracking_code: { type: string }
+        h3_hex_index: { type: string }
+        master_cluster_id: { type: string, format: uuid }
+        sub_tickets:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              agency_code: { type: string }
+              doptor_seat_id: { type: string }
+              urgency_tier: { type: string }
+              sla_deadline_at: { type: string, format: date-time }
+
+    ClarificationPrompt:
+      type: object
+      properties:
+        ai_confidence: { type: number }
+        questions_bn:
+          type: array
+          items: { type: string }
+        questions_en:
+          type: array
+          items: { type: string }
+
+    ResolutionSubmitRequest:
+      type: object
+      required: [submitted_by_seat_id, supervisor_signed_by_seat_id, after_photo_url, after_lat, after_lng, work_summary]
+      properties:
+        submitted_by_seat_id: { type: string }
+        supervisor_signed_by_seat_id: { type: string }
+        after_photo_url: { type: string }
+        after_lat: { type: number }
+        after_lng: { type: number }
+        work_summary: { type: string }

@@ -1,0 +1,336 @@
+export type UserRole =
+  | 'CITIZEN'
+  | 'TRIAGE_OFFICER'
+  | 'FIELD_WORKER'
+  | 'DEPT_OFFICER'
+  | 'DEPT_HEAD'
+  | 'CABINET'
+  | 'SYSTEM_ADMIN';
+
+export type PortalRoute =
+  | '/login'
+  | '/register'
+  | '/portal/citizen'
+  | '/portal/triage'
+  | '/portal/field'
+  | '/portal/officer'
+  | '/portal/dept-head'
+  | '/portal/cabinet'
+  | '/portal/admin';
+
+export type AccountStatus = 'ACTIVE' | 'PENDING_ADMIN_APPROVAL' | 'SUSPENDED';
+
+export type FieldProgressStatus = 'ASSIGNED' | 'EN_ROUTE' | 'ON_SITE_WORKING' | 'BLOCKED';
+
+export interface AuthUser {
+  id: string;
+  userId?: string;
+  ekid: string;
+  role: UserRole;
+  displayName: string;
+  department: string | null;
+  doptorSeatId: string | null;
+  citizenUctHash: string | null;
+  landingRoute: PortalRoute;
+  isVerified?: boolean;
+  accountStatus?: AccountStatus;
+}
+
+export interface RegisteredUserSummary {
+  id: string;
+  userId: string;
+  ekid: string;
+  fullName: string;
+  phoneMasked: string;
+  email: string | null;
+  nidMasked: string;
+  role: UserRole;
+  department: string | null;
+  doptorSeatId: string | null;
+  employeeId: string | null;
+  isVerified: boolean;
+  accountStatus: AccountStatus;
+  createdAt: string;
+}
+
+export type ComplaintStatus =
+  | 'SUBMITTED'
+  | 'ROUTED'
+  | 'TRANSFERRED'
+  | 'ARBITRATION_LOCKED'
+  | 'IN_PROGRESS'
+  | 'HOLD_REQUESTED'
+  | 'ON_HOLD_PROCUREMENT'
+  | 'DISASTER_SLA_SUSPENDED'
+  | 'PENDING_CITIZEN_VERIFY'
+  | 'CONTESTED_BY_OFFICER'
+  | 'ESCALATED_TO_CABINET'
+  | 'UNFOUNDED_CLEARED'
+  | 'CLOSED';
+
+export type UrgencyTier =
+  | 'P1_EMERGENCY'
+  | 'P2_URGENT'
+  | 'P3_STANDARD'
+  | 'P4_INFRASTRUCTURE';
+
+export type IntakeChannel =
+  | 'WEB_PORTAL'
+  | 'MOBILE_OFFLINE_SYNC'
+  | 'WHATSAPP_BOT'
+  | 'MESSENGER_BOT'
+  | 'UDC_ASSISTED_DESK'
+  | 'SMS_USSD_DEGRADED';
+
+export type DoptorRoleLevel =
+  | 'FIELD_WORKER'
+  | 'UNIT_SUPERVISOR'
+  | 'GRO'
+  | 'DISTRICT_DC_OR_EXEC_ENG'
+  | 'DIVISIONAL_COMM_OR_DG'
+  | 'MINISTRY_SECRETARY_CABINET';
+
+export type HoldReasonCode =
+  | 'EGP_TENDER_REQUIRED'
+  | 'DNOTHI_BUDGET_APPROVAL'
+  | 'INTER_AGENCY_NOC_PENDING';
+
+export type CitizenVerdictType =
+  | 'ACCEPTED'
+  | 'REJECTED_WITH_EVIDENCE'
+  | 'AUTO_CLOSED_72H_TIMEOUT';
+
+export interface CitizenIdentity {
+  uctToken: string;
+  citizenUctHash: string;
+  displayName: string;
+  nidMasked: string;
+  phoneMasked: string;
+  credibilityScore: number;
+  falseStrikeCount: number;
+  requiresPreModeration: boolean;
+}
+
+export interface DoptorSeat {
+  doptorSeatId: string;
+  doptorOfficeId: string;
+  ministryCode: string;
+  directorateCode: string;
+  designationTitleEn: string;
+  designationTitleBn: string;
+  roleLevel: DoptorRoleLevel;
+  adminGeoCode: string;
+  incumbentOfficerId: string | null;
+  incumbentOfficerName: string | null;
+  isVacant: boolean;
+  additionalChargeSeatId: string | null;
+  immediateSupervisorSeatId: string | null;
+  esbIntegrationTier: 1 | 2 | 3;
+}
+
+export interface DepartmentConnector {
+  code: string;
+  name: string;
+  ministry: string;
+  esbTier: 1 | 2 | 3;
+  webhookUrl: string;
+  enabled: boolean;
+  apaScore: number;
+  slaCompliancePct: number;
+  resolvedCount: number;
+  breachedCount: number;
+}
+
+export interface AiRoutingConfig {
+  autoRouteThreshold: number;
+  groReviewThreshold: number;
+  geoDedupeRadiusMeters: number;
+  crisisSurgeMultiplier: number;
+}
+
+export interface GisJurisdiction {
+  jurisdictionCode: string;
+  jurisdictionType: 'BBS_ADMIN' | 'CITY_CORP_WARD' | 'WASA_MODS' | 'POWER_FEEDER' | 'ROAD_AUTHORITY';
+  nameEn: string;
+  nameBn: string;
+  bbsGeoCode: string;
+  primarySeatId: string;
+  centerLat: number;
+  centerLng: number;
+  radiusMeters: number;
+  polygonCoords: [number, number][];
+}
+
+export interface ResolutionReport {
+  id: string;
+  complaintId: string;
+  submittedBySeatId: string;
+  supervisorSignedBySeatId: string;
+  afterPhotoUrl: string;
+  afterLat: number;
+  afterLng: number;
+  gpsDistanceMeters: number;
+  workSummary: string;
+  citizenVerdict: CitizenVerdictType | null;
+  citizenRejectionReason: string | null;
+  citizenRejectionPhotoUrl: string | null;
+  officerRebuttalNote: string | null;
+  officerRebuttalUrl: string | null;
+  rebuttalDeadlineAt: string | null;
+  createdAt: string;
+  verifiedAt: string | null;
+}
+
+export interface AuditLogEntry {
+  seqId: number;
+  eventId: string;
+  complaintId: string;
+  actorType: 'CITIZEN' | 'DOPTOR_SEAT' | 'AI_TRIAGE' | 'SLA_WORKER' | 'ARBITRATOR' | 'CRISIS_ENGINE' | 'ADMIN';
+  actorEkid: string;
+  actorRole: UserRole | 'SYSTEM';
+  actorIdentifier: string;
+  eventType: string;
+  fromStatus: ComplaintStatus | null;
+  toStatus: ComplaintStatus | null;
+  payload: Record<string, unknown>;
+  prevHash: string;
+  entryHash: string;
+  createdAt: string;
+}
+
+export interface EsbOutboxEvent {
+  id: string;
+  complaintId: string;
+  targetAgencyCode: string;
+  integrationTier: 1 | 2 | 3;
+  eventType: string;
+  payload: Record<string, unknown>;
+  deliveryStatus: 'DELIVERED' | 'QUEUED_RPA' | 'PORTAL_SYNCED';
+  createdAt: string;
+}
+
+export interface MasterCluster {
+  id: string;
+  h3HexIndex: string;
+  aiCategoryCode: string;
+  centerLat: number;
+  centerLng: number;
+  linkedComplaintCount: number;
+  dynamicPriorityBoost: number;
+  isMacroDisasterIncident: boolean;
+  hexBoundary: [number, number][];
+}
+
+export interface CrisisZone {
+  id: string;
+  zoneCode: string;
+  titleEn: string;
+  titleBn: string;
+  declaredBySeatId: string;
+  surgeMultiplier: number;
+  isActive: boolean;
+  centerLat: number;
+  centerLng: number;
+  radiusMeters: number;
+  polygonCoords: [number, number][];
+  activatedAt: string;
+  deactivatedAt: string | null;
+}
+
+export interface Complaint {
+  id: string;
+  trackingCode: string;
+  parentCaseId: string | null;
+  masterClusterId: string | null;
+  citizenUctHash: string;
+  citizenMaskedLabel: string;
+  isAnonymous: boolean;
+  intakeChannel: IntakeChannel;
+  rawTextOriginal: string;
+  titleSummary: string;
+  detectedLanguage: string;
+  aiCategoryCode: string;
+  agencyCode: string;
+  aiConfidence: number;
+  triageReviewed: boolean;
+  urgencyTier: UrgencyTier;
+  lat: number;
+  lng: number;
+  locationLabel: string;
+  adminGeoCode: string;
+  utilityPolygonCode: string;
+  h3HexIndex: string;
+  assignedSeatId: string;
+  assignedOfficeId: string;
+  assignedRoleLevel: DoptorRoleLevel;
+  vacantFallbackNote: string | null;
+  transferCount: number;
+  isArbitrationLocked: boolean;
+  arbitrationReason: string | null;
+  crisisZoneId: string | null;
+  holdReasonCode: HoldReasonCode | null;
+  holdReferenceId: string | null;
+  holdRequestedBySeatId: string | null;
+  holdApprovedBySeatId: string | null;
+  cabinetDirective: string | null;
+  slaStartedAt: string;
+  slaDeadlineAt: string;
+  slaPausedAt: string | null;
+  slaWarning80Sent: boolean;
+  citizenVerifyDeadlineAt: string | null;
+  escalationLevel: number;
+  apaPenaltyCount: number;
+  status: ComplaintStatus;
+  fieldStatus?: FieldProgressStatus;
+  voiceTranscript?: string | null;
+  evidenceMediaUrls: string[];
+  resolutionReport: ResolutionReport | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubTicketPlan {
+  agencyCode: string;
+  categoryCode: string;
+  urgencyTier: UrgencyTier;
+  titleEn: string;
+  titleBn: string;
+  suggestedSeatId: string;
+  rationale: string;
+}
+
+export interface AiTriageResult {
+  detectedLanguage: 'bn' | 'banglish' | 'en' | 'mixed';
+  extractedLocation: string;
+  confidence: number;
+  needsClarification: boolean;
+  clarifyingQuestionsBn: string[];
+  clarifyingQuestionsEn: string[];
+  isCompound: boolean;
+  lifeSafetyKeywordsDetected: boolean;
+  visualEvidenceNote: string | null;
+  subTickets: SubTicketPlan[];
+
+  // --- JanataVoice-BD AI microservice extensions ---
+  // All optional: absent on the Gemini / rule-based fallback paths, so existing
+  // consumers keep working unchanged.
+  /** false = the gated pipeline (Layer 0/1) rejected the input as invalid/out-of-scope. */
+  isValid?: boolean;
+  /** Short status chip, e.g. "❌ অবৈধ ইনপুট". */
+  rejectionStatus?: string;
+  /** Friendly Bangla reason shown to the citizen when isValid === false. */
+  rejectionReason?: string;
+  /** true = emergency auto-dispatch to 999 (is_emergency && conf >= 0.60). */
+  dispatch999Alert?: boolean;
+  /** Which engine produced this result. */
+  triageEngine?: 'janatavoice' | 'gemini' | 'fallback';
+  /** Raw multi-target predictions from the AI model (for officer transparency). */
+  aiRouting?: {
+    ministry?: string;
+    department?: string;
+    fieldUnit?: string;
+    category?: string;
+    slaTier?: string;
+    jurisdictionAmbiguity?: string;
+  };
+}

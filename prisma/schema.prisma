@@ -1,0 +1,211 @@
+// =============================================================================
+// Prisma Schema: One-Stop National Citizen Grievance & Accountability System
+// Database: PostgreSQL 16 + PostGIS (with H3 spatial index & SHA-256 ledger)
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  CITIZEN
+  TRIAGE_OFFICER
+  FIELD_WORKER
+  DEPT_OFFICER
+  DEPT_HEAD
+  CABINET
+  SYSTEM_ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  PENDING_ADMIN_APPROVAL
+  SUSPENDED
+}
+
+enum ComplaintStatus {
+  SUBMITTED
+  ROUTED
+  TRANSFERRED
+  ARBITRATION_LOCKED
+  IN_PROGRESS
+  HOLD_REQUESTED
+  ON_HOLD_PROCUREMENT
+  DISASTER_SLA_SUSPENDED
+  PENDING_CITIZEN_VERIFY
+  CONTESTED_BY_OFFICER
+  ESCALATED_TO_CABINET
+  UNFOUNDED_CLEARED
+  CLOSED
+}
+
+enum UrgencyTier {
+  P1_EMERGENCY
+  P2_URGENT
+  P3_STANDARD
+  P4_INFRASTRUCTURE
+}
+
+model Department {
+  code             String       @id
+  name             String
+  ministry         String
+  esbTier          Int          @default(1)
+  webhookUrl       String?
+  enabled          Boolean      @default(true)
+  apaScore         Float        @default(85.0)
+  slaCompliancePct Float        @default(88.0)
+  seats            DoptorSeat[]
+  complaints       Complaint[]
+  createdAt        DateTime     @default(now())
+}
+
+model DoptorSeat {
+  doptorSeatId               String       @id
+  doptorOfficeId             String
+  departmentCode             String
+  department                 Department   @relation(fields: [departmentCode], references: [code])
+  designationTitleEn         String
+  designationTitleBn         String
+  roleLevel                  String
+  adminGeoCode               String
+  incumbentOfficerName       String?
+  isVacant                   Boolean      @default(false)
+  additionalChargeSeatId     String?
+  immediateSupervisorSeatId  String?
+  users                      User[]
+  assignedComplaints         Complaint[]  @relation("SeatAssignments")
+  assignments                Assignment[]
+  updatedAt                  DateTime     @updatedAt
+}
+
+model User {
+  id                 String        @id @default(uuid())
+  userId             String        @unique @map("user_id")
+  ekidHash           String        @unique @map("ekid_hash")
+  fullName           String        @map("full_name")
+  phone              String        @unique
+  email              String?
+  nidHash            String        @map("nid_hash")
+  role               UserRole
+  departmentCode     String?       @map("department_code")
+  doptorSeatId       String?       @map("doptor_seat_id")
+  doptorSeat         DoptorSeat?   @relation(fields: [doptorSeatId], references: [doptorSeatId])
+  employeeId         String?       @map("employee_id")
+  isVerified         Boolean       @default(false) @map("is_verified")
+  accountStatus      AccountStatus @default(ACTIVE) @map("account_status")
+  citizenUctHash     String?       @unique @map("citizen_uct_hash")
+  credibilityScore   Int           @default(100) @map("credibility_score")
+  falseStrikes       Int           @default(0)
+  passwordHash       String        @map("password_hash")
+  complaints         Complaint[]
+  assignedTasks      Assignment[]  @relation("AssignedToUser")
+  dispatchedTasks    Assignment[]  @relation("AssignedByUser")
+  resolutionReports  ResolutionReport[]
+  auditEntries       AuditLedger[]
+  createdAt          DateTime      @default(now())
+
+  @@map("users")
+}
+
+model Complaint {
+  id                  String             @id @default(uuid())
+  trackingCode        String             @unique @map("tracking_code")
+  parentCaseId        String?            @map("parent_case_id")
+  parentCase          Complaint?         @relation("CompoundSplit", fields: [parentCaseId], references: [id])
+  childTickets        Complaint[]        @relation("CompoundSplit")
+  masterClusterId     String?            @map("master_cluster_id")
+  citizenId           String             @map("citizen_id")
+  citizen             User               @relation(fields: [citizenId], references: [id])
+  isAnonymous         Boolean            @default(false) @map("is_anonymous")
+  descriptionText     String             @map("description_text")
+  voiceTranscript     String?            @map("voice_transcript")
+  voiceAudioUrl       String?            @map("voice_audio_url")
+  evidenceUrls        String[]           @map("evidence_urls")
+  titleSummary        String             @map("title_summary")
+  aiDepartment        String             @map("ai_department")
+  department          Department         @relation(fields: [aiDepartment], references: [code])
+  aiConfidence        Float              @map("ai_confidence")
+  urgencyTier         UrgencyTier        @map("urgency_tier")
+  lat                 Float
+  lng                 Float
+  locationLabel       String             @map("location_label")
+  h3HexIndex          String             @map("h3_hex_index")
+  assignedSeatId      String             @map("assigned_seat_id")
+  assignedSeat        DoptorSeat         @relation("SeatAssignments", fields: [assignedSeatId], references: [doptorSeatId])
+  transferCount       Int                @default(0) @map("transfer_count")
+  isArbitrationLocked Boolean            @default(false) @map("is_arbitration_locked")
+  holdReasonCode      String?            @map("hold_reason_code")
+  holdReferenceId     String?            @map("hold_reference_id")
+  slaStartedAt        DateTime           @default(now()) @map("sla_started_at")
+  slaDeadline         DateTime           @map("sla_deadline")
+  slaPausedAt         DateTime?          @map("sla_paused_at")
+  escalationLevel     Int                @default(0) @map("escalation_level")
+  status              ComplaintStatus    @default(ROUTED)
+  assignments         Assignment[]
+  resolutionReports   ResolutionReport[]
+  auditEntries        AuditLedger[]
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  @@map("complaints")
+}
+
+model Assignment {
+  id               String     @id @default(uuid())
+  complaintId      String     @map("complaint_id")
+  complaint        Complaint  @relation(fields: [complaintId], references: [id])
+  assignedToUserId String     @map("assigned_to_user_id")
+  assignedToUser   User       @relation("AssignedToUser", fields: [assignedToUserId], references: [id])
+  assignedByUserId String     @map("assigned_by_user_id")
+  assignedByUser   User       @relation("AssignedByUser", fields: [assignedByUserId], references: [id])
+  seatId           String     @map("seat_id")
+  doptorSeat       DoptorSeat @relation(fields: [seatId], references: [doptorSeatId])
+  dueAt            DateTime   @map("due_at")
+  active           Boolean    @default(true)
+  createdAt        DateTime   @default(now())
+
+  @@map("assignments")
+}
+
+model ResolutionReport {
+  id                 String    @id @default(uuid())
+  complaintId        String    @map("complaint_id")
+  complaint          Complaint @relation(fields: [complaintId], references: [id])
+  fieldWorkerId      String    @map("field_worker_id")
+  fieldWorker        User      @relation(fields: [fieldWorkerId], references: [id])
+  workSummary        String    @map("work_summary")
+  afterPhotoUrls     String[]  @map("after_photo_urls")
+  gpsVerified        Boolean   @default(true) @map("gps_verified")
+  afterLat           Float     @map("after_lat")
+  afterLng           Float     @map("after_lng")
+  gpsDistanceMeters  Float     @map("gps_distance_meters")
+  citizenVerdict     String?   @map("citizen_verdict")
+  citizenFeedback    String?   @map("citizen_feedback")
+  officerRebuttalUrl String?   @map("officer_rebuttal_url")
+  createdAt          DateTime  @default(now())
+  verifiedAt         DateTime?
+
+  @@map("resolution_reports")
+}
+
+model AuditLedger {
+  id          Int              @id @default(autoincrement())
+  complaintId String?          @map("complaint_id")
+  complaint   Complaint?       @relation(fields: [complaintId], references: [id])
+  actorUserId String           @map("actor_user_id")
+  actorUser   User             @relation(fields: [actorUserId], references: [id])
+  actorRole   String           @map("actor_role")
+  action      String
+  payloadJson Json             @map("payload_json")
+  prevHash    String           @map("prev_hash")
+  currentHash String           @unique @map("current_hash")
+  createdAt   DateTime         @default(now()) @map("created_at")
+
+  @@map("audit_ledger")
+}

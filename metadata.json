@@ -1,0 +1,6 @@
+{
+  "name": "Nagorik Protikar — National AI Citizen Grievance & Redress Grid",
+  "description": "Production-grade national AI citizen grievance triage, Doptor seat-based routing, Two-Key verification, SLA escalation, and Uber H3 disaster command platform for Bangladesh.",
+  "requestFramePermissions": ["geolocation", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
