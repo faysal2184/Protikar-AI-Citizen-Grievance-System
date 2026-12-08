@@ -1,0 +1,30 @@
+# Render Blueprint — 100% free Node Web Service deployment
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: nagorik-protikar
+    runtime: node
+    plan: free
+    branch: main
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Placeholder: set to your JanataVoice-BD triage endpoint, e.g.
+      # https://<workspace>--<app>.modal.run/triage (leave blank to fall back
+      # to Gemini / rule-based triage).
+      - key: AI_TRIAGE_URL
+        sync: false
+      # Placeholder timeout in ms (30s covers Modal cold starts).
+      - key: AI_TRIAGE_TIMEOUT_MS
+        value: "30000"
+      # Session signing secret, generated once by Render.
+      - key: JWT_SECRET
+        generateValue: true
+      # Shared password for the seeded demo accounts.
+      - key: DEMO_ACCESS_PASSWORD
+        sync: false
+      # Optional Gemini fallback for AI triage.
+      - key: GEMINI_API_KEY
+        sync: false

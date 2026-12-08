@@ -2,7 +2,6 @@ import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { runMultimodalAiTriage } from './src/server/aiTriageService.ts';
 import {
   authenticateByCredentials,
@@ -868,6 +867,7 @@ async function startServer() {
   // Mount Vite middlewares in dev or serve dist/ in production
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -876,7 +876,12 @@ async function startServer() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      // Never serve the SPA shell for unknown API routes.
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'Not found' });
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

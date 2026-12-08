@@ -102,6 +102,21 @@ Then set `AI_TRIAGE_URL` in `.env` to the printed Modal URL (keep the `/triage`
 path). Hugging Face Spaces (Docker, port 7860) also works — see
 `ai_service/README.md` for details.
 
+## Deploy on Render (free)
+
+The repo includes a `render.yaml` Blueprint for a free Node web service:
+
+1. In Render, choose **New > Blueprint** and connect this repository.
+2. Render runs `npm install && npm run build`, then starts with `npm start`.
+3. Set the prompted values: `AI_TRIAGE_URL` (or leave blank for fallback
+   triage), `DEMO_ACCESS_PASSWORD`, and optionally `GEMINI_API_KEY` for the
+   Gemini fallback. `NODE_ENV=production` and `JWT_SECRET` are provisioned
+   automatically by the Blueprint.
+
+In production the Express server serves the built frontend from `dist/` and
+falls back to `dist/index.html` for SPA routes such as `/portal/*` and `/login`,
+while `/api/*` stays JSON-only.
+
 ## Security notes
 
 - Never commit `.env`, `.env.local`, model weights, or virtualenvs — all are
