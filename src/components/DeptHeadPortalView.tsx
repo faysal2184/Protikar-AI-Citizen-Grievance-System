@@ -475,7 +475,7 @@ export const DeptHeadPortalView: React.FC<DeptHeadPortalViewProps> = ({
                         <span aria-hidden="true">·</span>
                         <span className="font-sans inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                           <Layers className="w-3 h-3" />
-                          {t('Similar Reports', 'একই এলাকার অভিযোগ')}: {selectedCase.duplicateCount}
+                          {t('Similar Reports', 'একই এলাকার অভিযোগ')} ({selectedCase.duplicateCount}{t('', 'টি')})
                         </span>
                       </>
                     )}

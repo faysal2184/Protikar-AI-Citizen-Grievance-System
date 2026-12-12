@@ -152,7 +152,7 @@ export const TriagePortalView: React.FC<TriagePortalViewProps> = ({
                         {(c.duplicateCount ?? 0) > 0 && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-amber-800">
                             <Layers className="w-3 h-3" />
-                            {t('Similar', 'একই এলাকা')} {c.duplicateCount}
+                            {t('Similar', 'একই এলাকা')} ({c.duplicateCount}{t('', 'টি')})
                           </span>
                         )}
                       </div>
@@ -220,7 +220,7 @@ export const TriagePortalView: React.FC<TriagePortalViewProps> = ({
                   <Layers className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
                     <span className="font-semibold">
-                      {t('Similar Reports', 'একই এলাকার অভিযোগ')}: {selected.duplicateCount}
+                      {t('Similar Reports', 'একই এলাকার অভিযোগ')} ({selected.duplicateCount}{t('', 'টি')})
                     </span>{' '}
                     {t(
                       'nearby citizens reported the same issue within 500m — priority auto-boosted at ≥3.',

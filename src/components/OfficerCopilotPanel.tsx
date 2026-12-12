@@ -1,11 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, Check, Copy, Loader2, Sparkles } from 'lucide-react';
+import { Bot, Check, Copy, Loader2, Send, Sparkles } from 'lucide-react';
 import { api } from '../lib/api';
 import { useLang } from '../lib/i18n';
 import type { OfficerCopilotResult } from '../shared/types';
 
 interface OfficerCopilotPanelProps {
   complaintId: string;
+  /**
+   * Optional sink for the one-click "Use Draft" action — e.g., a portal can
+   * prefill its own reply/notes field. When omitted, the panel still adopts the
+   * draft (copies it to the clipboard, ready to send to the citizen).
+   */
+  onUseDraft?: (draftText: string, replyLang: 'en' | 'bn') => void;
 }
 
 /**
@@ -15,7 +21,7 @@ interface OfficerCopilotPanelProps {
  * can copy and send. Always returns something useful (server falls back to a
  * deterministic template when Gemini is unavailable).
  */
-export const OfficerCopilotPanel: React.FC<OfficerCopilotPanelProps> = ({ complaintId }) => {
+export const OfficerCopilotPanel: React.FC<OfficerCopilotPanelProps> = ({ complaintId, onUseDraft }) => {
   const { t, lang } = useLang();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -24,6 +30,7 @@ export const OfficerCopilotPanel: React.FC<OfficerCopilotPanelProps> = ({ compla
   const [replyLang, setReplyLang] = useState<'en' | 'bn'>(lang);
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
+  const [used, setUsed] = useState(false);
 
   // Reset whenever the selected grievance changes.
   useEffect(() => {
@@ -32,12 +39,14 @@ export const OfficerCopilotPanel: React.FC<OfficerCopilotPanelProps> = ({ compla
     setError(null);
     setDraft('');
     setCopied(false);
+    setUsed(false);
   }, [complaintId]);
 
   const generate = async () => {
     setOpen(true);
     setLoading(true);
     setError(null);
+    setUsed(false);
     try {
       const r = await api.officerAssist(complaintId);
       setResult(r);
@@ -56,6 +65,7 @@ export const OfficerCopilotPanel: React.FC<OfficerCopilotPanelProps> = ({ compla
     setReplyLang(next);
     setDraft(next === 'bn' ? result.draftReplyBn : result.draftReplyEn);
     setCopied(false);
+    setUsed(false);
   };
 
   const copyDraft = async () => {
@@ -66,6 +76,21 @@ export const OfficerCopilotPanel: React.FC<OfficerCopilotPanelProps> = ({ compla
     } catch {
       setCopied(false);
     }
+  };
+
+  // One-click "Use Draft": hand the (possibly edited) draft to the portal if it
+  // wants it, and always adopt it — copied to the clipboard, ready to send to
+  // the citizen — with a persistent confirmation.
+  const useDraft = async () => {
+    if (!draft.trim()) return;
+    onUseDraft?.(draft, replyLang);
+    try {
+      await navigator.clipboard?.writeText(draft);
+    } catch {
+      /* clipboard is optional — the draft is still adopted */
+    }
+    setUsed(true);
+    setCopied(false);
   };
 
   return (
@@ -138,24 +163,45 @@ export const OfficerCopilotPanel: React.FC<OfficerCopilotPanelProps> = ({ compla
                 <textarea
                   rows={6}
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    setUsed(false);
+                  }}
                   className="w-full text-xs border border-slate-300 rounded-md p-2.5 bg-white text-slate-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#006A4E]"
                 />
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-500">
                     {result.engine === 'gemini'
                       ? t('Drafted by Gemini — edit before sending.', 'জেমিনি দ্বারা খসড়াকৃত — পাঠানোর আগে সম্পাদনা করুন।')
                       : t('Template draft (AI offline) — edit before sending.', 'টেমপ্লেট খসড়া (এআই অফলাইন) — পাঠানোর আগে সম্পাদনা করুন।')}
                   </span>
-                  <button
-                    type="button"
-                    onClick={copyDraft}
-                    className="px-2.5 py-1 text-[11px] font-semibold text-[#006A4E] bg-white border border-[#D5E8E0] hover:bg-emerald-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
-                  >
-                    {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copied ? t('Copied', 'কপি হয়েছে') : t('Copy', 'কপি')}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={copyDraft}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-[#006A4E] bg-white border border-[#D5E8E0] hover:bg-emerald-50 rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copied ? t('Copied', 'কপি হয়েছে') : t('Copy', 'কপি')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={useDraft}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] rounded-md inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      {used ? <Check className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
+                      {t('Use Draft', 'ড্রাফট ব্যবহার করুন')}
+                    </button>
+                  </div>
                 </div>
+                {used && (
+                  <div className="text-[11px] font-medium text-[#006A4E] bg-emerald-50 border border-[#D5E8E0] rounded-md px-2.5 py-1.5">
+                    {t(
+                      '✓ Draft adopted — ready to send to the citizen.',
+                      '✓ খসড়া গৃহীত — নাগরিকের কাছে পাঠানোর জন্য প্রস্তুত।',
+                    )}
+                  </div>
+                )}
               </div>
 
               <button
