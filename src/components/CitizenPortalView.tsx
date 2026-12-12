@@ -15,7 +15,6 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
-  Split,
   Square,
   XCircle,
 } from 'lucide-react';
@@ -153,11 +152,8 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
   const mapObjRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.CircleMarker | null>(null);
 
-  const [triageLoading, setTriageLoading] = useState(false);
-  const [triageResult, setTriageResult] = useState<AiTriageResult | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewResult, setPreviewResult] = useState<AiTriageResult | null>(null);
-  const [clarificationText, setClarificationText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
@@ -568,51 +564,61 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
     );
   };
 
-  const handleRunAiTriage = async (withClarification = false) => {
+  // Direct, single-step grievance submission. Runs the JanataVoice-BD / Gemini
+  // triage once under the hood (required to route and create the ticket) and
+  // dispatches the complaint immediately — no second AI preview step. The "AI
+  // Check" button above the textarea remains the only citizen-facing AI preview.
+  const handleSubmitGrievance = async () => {
+    if (!rawText.trim()) return;
+    setSubmitting(true);
     setErrorMsg(null);
     setSuccessNotice(null);
-    setTriageLoading(true);
     try {
-      const result = await api.runAiTriage({
+      const triage = await api.runAiTriage({
         rawText,
         lat: pinLat,
         lng: pinLng,
         imageBase64: uploadedBase64,
         imageMimeType: uploadedMime,
-        clarificationAnswer: withClarification ? clarificationText : undefined,
       });
-      setTriageResult(result);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('AI Triage service error','এআই ট্রায়াজ সেবায় ত্রুটি'));
-    } finally {
-      setTriageLoading(false);
-    }
-  };
 
-  const handleConfirmSubmit = async () => {
-    if (!triageResult) return;
-    setSubmitting(true);
-    setErrorMsg(null);
-    try {
+      // Inline validation (not a preview): block clearly invalid / garbage input
+      // and surface the reason so the citizen can fix it and submit again.
+      if (triage.isValid === false) {
+        setErrorMsg(
+          triage.rejectionReason ||
+            t(
+              'This does not look like a valid civic grievance. Please describe your issue clearly, then submit again.',
+              'এটি একটি বৈধ নাগরিক অভিযোগ বলে মনে হচ্ছে না। অনুগ্রহ করে আপনার সমস্যাটি স্পষ্টভাবে বর্ণনা করে আবার জমা দিন।',
+            ),
+        );
+        return;
+      }
+
       const res = await api.submitIntake({
         citizenUctHash: citizen.citizenUctHash,
         isAnonymous,
         intakeChannel,
-        rawText: clarificationText ? `${rawText} (${clarificationText})` : rawText,
+        rawText,
         voiceTranscript: voiceTranscript || undefined,
         lat: pinLat,
         lng: pinLng,
         locationLabel: addressText.trim() || undefined,
         evidenceUrls: evidencePreview ? [evidencePreview] : [],
-        triage: triageResult,
+        triage,
       });
       setSuccessNotice(
         res.createdTickets.length > 1
-          ? `${t('Compound Case created','যৌথ কেস তৈরি হয়েছে')} (${res.createdTickets.map((t) => t.trackingCode).join(', ')}) — ${res.createdTickets.length}${t(' agencies, case split.','টি সংস্থায় কেস বিভক্ত।')}`
+          ? `${t('Compound Case created','যৌথ কেস তৈরি হয়েছে')} (${res.createdTickets.map((tk) => tk.trackingCode).join(', ')}) — ${res.createdTickets.length}${t(' agencies, case split.','টি সংস্থায় কেস বিভক্ত।')}`
           : `${t('Ticket','টিকিট')} ${res.createdTickets[0]?.trackingCode} ${t('routed to','আসনে প্রেরণ করা হয়েছে:')} ${res.createdTickets[0]?.assignedSeatId}`
       );
-      setTriageResult(null);
-      setClarificationText('');
+      // Reset the form for the next complaint.
+      setRawText('');
+      setVoiceTranscript('');
+      setPreviewResult(null);
+      setEvidencePreview('');
+      setUploadedBase64(undefined);
+      setUploadedMime(undefined);
       await onRefresh();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('Failed to create complaint','অভিযোগ তৈরি করা যায়নি'));
@@ -1044,120 +1050,13 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
 
         <button
           type="button"
-          disabled={triageLoading || !rawText.trim()}
-          onClick={() => handleRunAiTriage(false)}
+          disabled={submitting || !rawText.trim()}
+          onClick={handleSubmitGrievance}
           className="w-full py-2.5 px-4 text-sm font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] hover-lift disabled:opacity-50 rounded-lg transition-colors flex items-center justify-center gap-2"
         >
-          <Send className="w-4 h-4" />
-          {triageLoading ? t('Analyzing via Gemini AI...','জেমিনি এআই-এর মাধ্যমে বিশ্লেষণ চলছে...') : t('Analyze & Preview AI Routing','বিশ্লেষণ করুন ও এআই প্রেরণ প্রিভিউ দেখুন')}
+          {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+          {submitting ? t('Submitting...','জমা দেওয়া হচ্ছে...') : t('Submit Grievance','অভিযোগ জমা দিন')}
         </button>
-
-        {/* AI Triage Preview / Clarifying Questions */}
-        {triageResult && (
-          <div className="border-t border-slate-200 pt-4 space-y-3">
-            {triageResult.isValid === false ? (
-              <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-lg space-y-2">
-                <div className="text-xs font-semibold text-rose-900 flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  {triageResult.rejectionStatus || t('Invalid Input','অবৈধ ইনপুট')}
-                </div>
-                <p className="text-xs text-rose-800 leading-relaxed">
-                  {triageResult.rejectionReason ||
-                    t(
-                      'This does not look like a valid civic grievance. Please describe your issue clearly.',
-                      'এটি একটি বৈধ নাগরিক অভিযোগ বলে মনে হচ্ছে না। অনুগ্রহ করে আপনার সমস্যাটি স্পষ্টভাবে বর্ণনা করুন।',
-                    )}
-                </p>
-                <p className="text-[11px] text-rose-700/80">
-                  {t(
-                    'Edit your description above, then run the analysis again.',
-                    'উপরে আপনার বিবরণ সম্পাদনা করে আবার বিশ্লেষণ চালান।',
-                  )}
-                </p>
-              </div>
-            ) : (
-              <>
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-slate-900">{t('AI Triage Assessment','এআই ট্রায়াজ মূল্যায়ন')}</span>
-              <span className="font-mono text-slate-600 tabular-nums">
-                {t('Confidence','আস্থা')} {(triageResult.confidence * 100).toFixed(0)}% · {t('Lang','ভাষা')}{' '}
-                {triageResult.detectedLanguage.toUpperCase()}
-              </span>
-            </div>
-
-            {triageResult.needsClarification ? (
-              <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-lg space-y-2.5">
-                <div className="text-xs font-semibold text-amber-900">
-                  {t('Confidence below 60% — Clarification Required Before Ticket Creation','আস্থা ৬০%-এর নিচে — টিকিট তৈরির আগে স্পষ্টীকরণ প্রয়োজন')}
-                </div>
-                <ul className="text-xs text-amber-900 space-y-1 list-disc pl-4">
-                  {triageResult.clarifyingQuestionsBn.map((q, idx) => (
-                    <li key={idx}>
-                      {q}{' '}
-                      {triageResult.clarifyingQuestionsEn[idx]
-                        ? `(${triageResult.clarifyingQuestionsEn[idx]})`
-                        : ''}
-                    </li>
-                  ))}
-                </ul>
-                <input
-                  type="text"
-                  value={clarificationText}
-                  onChange={(e) => setClarificationText(e.target.value)}
-                  placeholder={t('Provide specific landmark, street, or utility issue...','নির্দিষ্ট ল্যান্ডমার্ক, রাস্তা বা সেবা সংক্রান্ত সমস্যা উল্লেখ করুন...')}
-                  className="w-full text-xs border border-amber-300 bg-white rounded-md px-3 py-2 text-slate-900"
-                />
-                <button
-                  type="button"
-                  disabled={!clarificationText.trim() || triageLoading}
-                  onClick={() => handleRunAiTriage(true)}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md"
-                >
-                  {t('Re-Evaluate with Clarification','স্পষ্টীকরণসহ পুনঃমূল্যায়ন করুন')}
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="text-xs text-slate-600">
-                  {t('Location NER:','অবস্থান NER:')}{' '}
-                  <span className="font-medium text-slate-900">{triageResult.extractedLocation}</span>
-                  {triageResult.isCompound && (
-                    <span className="ml-2 font-semibold text-indigo-700 inline-flex items-center gap-1">
-                      <Split className="w-3.5 h-3.5" />
-                      {t('Compound Split','যৌথ বিভাজন')} ({triageResult.subTickets.length} {t('Agencies','সংস্থা')})
-                    </span>
-                  )}
-                </div>
-                <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
-                  {triageResult.subTickets.map((st, idx) => (
-                    <div key={idx} className="p-3 bg-slate-50 space-y-1">
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-slate-900">{st.titleEn}</span>
-                        <span className={TIER_LABELS[st.urgencyTier]?.colorClass ?? 'text-slate-700'}>
-                          {t(`tier.${st.urgencyTier}`)}
-                        </span>
-                      </div>
-                      <div className="text-xs text-slate-600">{st.titleBn}</div>
-                      <div className="text-xs font-mono text-slate-500">
-                        {st.agencyCode} · {t('Seat','আসন')} {st.suggestedSeatId}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={handleConfirmSubmit}
-                  className="w-full py-2 px-4 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
-                >
-                  {submitting ? t('Routing to Doptor Seats...','দপ্তর আসনে প্রেরণ করা হচ্ছে...') : t('Confirm & Dispatch Official Tickets','নিশ্চিত করুন ও সরকারি টিকিট প্রেরণ করুন')}
-                </button>
-              </div>
-            )}
-              </>
-            )}
-          </div>
-        )}
       </section>
       )}
 
