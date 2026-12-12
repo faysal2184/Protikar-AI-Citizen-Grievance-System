@@ -3,6 +3,7 @@ import { CheckCircle2, Gavel, Layers, Split } from 'lucide-react';
 import { api, formatSlaCountdown, STATUS_LABELS, TIER_LABELS } from '../lib/api';
 import { useLang } from '../lib/i18n';
 import { OfficerCopilotPanel } from './OfficerCopilotPanel';
+import { AiPhotoVerificationCard } from './AiPhotoVerificationCard';
 import type { Complaint, DoptorSeat, MasterCluster, UrgencyTier } from '../shared/types';
 
 interface TriagePortalViewProps {
@@ -231,6 +232,15 @@ export const TriagePortalView: React.FC<TriagePortalViewProps> = ({
 
               {/* AI Co-pilot (Feature 4) */}
               <OfficerCopilotPanel complaintId={selected.id} />
+
+              {/* AI Photo Verification — officer sees the citizen photo + authenticity verdict */}
+              <AiPhotoVerificationCard
+                complaintId={selected.id}
+                photoUrls={selected.evidenceMediaUrls}
+                verification={selected.imageVerification}
+                showThumbnails
+                onRefresh={onRefresh}
+              />
 
               {feedback && (
                 <div

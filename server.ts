@@ -27,10 +27,35 @@ import {
   analyzeImageToGrievance,
   executiveSummary,
   officerAssist,
+  verifyImageAuthenticity,
   verifyResolution,
   type ExecutiveStats,
 } from './src/server/geminiAssist.ts';
 import type { Complaint, FieldProgressStatus, UserRole } from './src/shared/types.ts';
+
+const MEDIA_PREFIXES = ['/src/assets/', 'https://', 'data:image/'];
+function isAnalyzablePhoto(url: unknown): url is string {
+  return typeof url === 'string' && MEDIA_PREFIXES.some((p) => url.startsWith(p));
+}
+
+/**
+ * Fire-and-forget Gemini photo-authenticity check for a freshly created
+ * grievance, persisted onto the complaint for the receiving officer/ministry.
+ * Never awaited by the request and never throws — citizen submission must not
+ * wait on (or fail because of) AI.
+ */
+function scheduleImageVerification(complaint: Complaint): void {
+  const photo = complaint.evidenceMediaUrls?.find(isAnalyzablePhoto);
+  if (!photo) return;
+  void (async () => {
+    try {
+      const verdict = await verifyImageAuthenticity({ imageUrl: photo });
+      workflowStore.attachImageVerification(complaint.id, verdict);
+    } catch (err) {
+      console.warn('[ai] background image verification failed:', (err as Error)?.message ?? err);
+    }
+  })();
+}
 
 dotenv.config();
 
@@ -501,6 +526,11 @@ async function startServer() {
           evidenceUrls: safeEvidence,
           triage,
         });
+        // Kick off background AI photo-authenticity checks (non-blocking) so the
+        // receiving officer/ministry sees a verdict without the citizen waiting.
+        for (const created of result.createdTickets) {
+          scheduleImageVerification(created);
+        }
         res.status(201).json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Intake creation failed' });
@@ -546,6 +576,55 @@ async function startServer() {
           suggestedCategory: '',
           engine: 'unavailable',
         });
+      }
+    }
+  );
+
+  // Photo authenticity verification (officer / ministry facing). Reads the
+  // citizen's attached photo from the stored complaint, runs Gemini Vision, and
+  // persists the verdict so every receiving portal sees the same result. Used
+  // both as the on-demand "Verify Photo with AI" action and as a re-check.
+  app.post(
+    '/api/ai/verify-image',
+    requireRoles(['TRIAGE_OFFICER', 'FIELD_WORKER', 'DEPT_OFFICER', 'DEPT_HEAD', 'SYSTEM_ADMIN']),
+    async (req: AuthenticatedRequest, res) => {
+      const notAnalysed = (summaryEn: string, summaryBn: string) => ({
+        available: false,
+        isGenuineIssue: true,
+        confidence: 0,
+        summaryEn,
+        summaryBn,
+        engine: 'unavailable' as const,
+        checkedAt: new Date().toISOString(),
+      });
+      try {
+        const { complaintId } = req.body ?? {};
+        const complaint = complaintId ? workflowStore.getComplaintById(String(complaintId)) : undefined;
+        if (!complaint) {
+          res.status(404).json({ error: 'Complaint not found for the given complaintId.' });
+          return;
+        }
+        const photo = complaint.evidenceMediaUrls?.find(isAnalyzablePhoto);
+        if (!photo) {
+          res.json(
+            notAnalysed(
+              'No analyzable photo is attached to this grievance.',
+              'এই অভিযোগে যাচাইযোগ্য কোনো ছবি সংযুক্ত নেই।',
+            ),
+          );
+          return;
+        }
+        const verdict = await verifyImageAuthenticity({ imageUrl: photo });
+        workflowStore.attachImageVerification(complaint.id, verdict);
+        res.json(verdict);
+      } catch {
+        // Never crash the officer flow — return a graceful "manual review" verdict.
+        res.json(
+          notAnalysed(
+            'Automated photo verification could not complete. Please review the photo manually.',
+            'স্বয়ংক্রিয় ছবি যাচাই সম্পন্ন করা যায়নি। অনুগ্রহ করে ছবিটি ম্যানুয়ালি পর্যালোচনা করুন।',
+          ),
+        );
       }
     }
   );

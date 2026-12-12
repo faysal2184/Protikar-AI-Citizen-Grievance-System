@@ -391,6 +391,39 @@ class GrievanceWorkflowStore {
     return this.complaints.find((c) => c.id === id);
   }
 
+  /**
+   * Persist a Gemini photo-authenticity verdict onto a complaint, so every
+   * receiving officer/ministry portal sees the same verification. Safe no-op
+   * (returns undefined) if the complaint no longer exists — background jobs
+   * must never throw.
+   */
+  public attachImageVerification(
+    complaintId: string,
+    verification: NonNullable<Complaint['imageVerification']>,
+  ): Complaint | undefined {
+    const c = this.complaints.find((x) => x.id === complaintId);
+    if (!c) return undefined;
+    c.imageVerification = verification;
+    c.updatedAt = new Date().toISOString();
+    this.appendAuditLog({
+      complaintId: c.id,
+      actorType: 'AI_TRIAGE',
+      actorEkid: 'image-verify-ai',
+      actorRole: 'SYSTEM',
+      actorIdentifier: 'image-verify-ai',
+      eventType: 'AI_IMAGE_VERIFICATION_ATTACHED',
+      fromStatus: null,
+      toStatus: null,
+      payload: {
+        available: verification.available,
+        isGenuineIssue: verification.isGenuineIssue,
+        confidence: verification.confidence,
+        engine: verification.engine,
+      },
+    });
+    return c;
+  }
+
   /** Persist a Gemini before/after verification verdict onto a resolution report. */
   public attachResolutionAiVerification(
     complaintId: string,
@@ -565,6 +598,7 @@ class GrievanceWorkflowStore {
         resolutionReport: null,
         duplicateCount: 0,
         duplicateOfId: null,
+        imageVerification: null,
         createdAt: now.toISOString(),
         updatedAt: now.toISOString(),
       };

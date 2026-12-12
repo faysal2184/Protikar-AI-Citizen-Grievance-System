@@ -113,7 +113,7 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
   onTabChange,
   onRefresh,
 }) => {
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const speechRecognitionSupported =
     typeof window !== 'undefined' &&
     Boolean(
@@ -138,12 +138,6 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
   const [evidencePreview, setEvidencePreview] = useState<string>('');
   const [uploadedBase64, setUploadedBase64] = useState<string | undefined>(undefined);
   const [uploadedMime, setUploadedMime] = useState<string | undefined>(undefined);
-
-  // Image-to-Grievance (Feature 1) state
-  const [imageAnalyzing, setImageAnalyzing] = useState(false);
-  const [imageAnalysisNote, setImageAnalysisNote] = useState<
-    { type: 'ok' | 'warn' | 'err'; text: string } | null
-  >(null);
 
   // Voice recording & real-time waveform state
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
@@ -448,7 +442,6 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
       setEvidencePreview(result);
       setUploadedBase64(result);
       setUploadedMime(file.type || 'image/jpeg');
-      setImageAnalysisNote(null);
     };
     reader.readAsDataURL(file);
   };
@@ -471,56 +464,6 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
       setErrorMsg(err instanceof Error ? err.message : t('AI Check service error','এআই চেক সেবায় ত্রুটি'));
     } finally {
       setPreviewLoading(false);
-    }
-  };
-
-  // Feature 1 — Image-to-Grievance: verify the civic photo, draft a bilingual
-  // description into the textarea, then trigger JanataVoice-BD AI routing.
-  const handleAutoFillFromImage = async () => {
-    if (!uploadedBase64) return;
-    setImageAnalyzing(true);
-    setImageAnalysisNote(null);
-    try {
-      const r = await api.analyzeImage({ imageBase64: uploadedBase64, imageMimeType: uploadedMime });
-      if (!r.available) {
-        setImageAnalysisNote({
-          type: 'warn',
-          text: t(
-            'AI auto-fill is unavailable right now — please type your description below.',
-            'এআই স্বয়ংক্রিয় পূরণ এই মুহূর্তে উপলব্ধ নয় — অনুগ্রহ করে নিচে বিবরণ নিজে লিখুন।',
-          ),
-        });
-        return;
-      }
-      if (!r.isCivicIssue) {
-        setImageAnalysisNote({
-          type: 'err',
-          text: t(
-            r.rejectionReasonEn || 'This photo does not look like a civic issue. Please upload a photo of the actual problem.',
-            r.rejectionReasonBn || 'এই ছবিটি নাগরিক সমস্যা বলে মনে হচ্ছে না। অনুগ্রহ করে প্রকৃত সমস্যার ছবি আপলোড করুন।',
-          ),
-        });
-        return;
-      }
-      const desc = lang === 'bn' ? r.descriptionBn || r.descriptionEn : r.descriptionEn || r.descriptionBn;
-      if (desc) {
-        setRawText(desc);
-        setImageAnalysisNote({
-          type: 'ok',
-          text: `${t('Description drafted by AI from your photo.', 'আপনার ছবি থেকে এআই বিবরণ খসড়া করেছে।')}${
-            r.suggestedCategory ? ` · ${r.suggestedCategory}` : ''
-          }`,
-        });
-        // Trigger JanataVoice-BD AI routing preview on the generated text.
-        void handleAiCheck(desc);
-      }
-    } catch (err) {
-      setImageAnalysisNote({
-        type: 'err',
-        text: err instanceof Error ? err.message : t('Image analysis failed', 'ছবি বিশ্লেষণ ব্যর্থ হয়েছে'),
-      });
-    } finally {
-      setImageAnalyzing(false);
     }
   };
 
@@ -1002,23 +945,11 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
             </div>
           )}
           {voiceTranscript && (
-            <div className="space-y-1.5">
-              <div className="text-[11px] text-[#006A4E] bg-white border border-[#D5E8E0] rounded px-2.5 py-1.5">
-                {t('Transcript:','ট্রান্সক্রিপ্ট:')} {voiceTranscript}
-              </div>
-              <button
-                type="button"
-                disabled={previewLoading || !rawText.trim()}
-                onClick={() => handleAiCheck()}
-                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] disabled:opacity-50 rounded-md inline-flex items-center gap-1.5"
-              >
-                {previewLoading ? (
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3 h-3" />
-                )}
-                {t('AI Check','AI চেক করুন')}
-              </button>
+            <div className="text-[11px] text-[#006A4E] bg-white border border-[#D5E8E0] rounded px-2.5 py-1.5">
+              {t('Transcript:','ট্রান্সক্রিপ্ট:')} {voiceTranscript}
+              <span className="block mt-0.5 text-slate-500">
+                {t('Added to your description below — use “AI Check” to route it.', 'নিচের বিবরণে যোগ হয়েছে — রুট করতে “AI চেক করুন” ব্যবহার করুন।')}
+              </span>
             </div>
           )}
         </div>
@@ -1077,7 +1008,7 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
               <div className="text-xs font-medium text-slate-800 truncate">
                 {evidencePreview ? t('Geo-tagged site photo attached','জিও-ট্যাগযুক্ত স্থানের ছবি সংযুক্ত করা হয়েছে') : t('Attach street photo (optional)','রাস্তার ছবি সংযুক্ত করুন (ঐচ্ছিক)')}
               </div>
-              <div className="text-xs text-slate-500">{t('Analyzed by Gemini Vision & OCR','জেমিনি ভিশন ও ওসিআর দ্বারা বিশ্লেষিত')}</div>
+              <div className="text-xs text-slate-500">{t('Helps officers verify your report','আপনার অভিযোগ যাচাইয়ে কর্মকর্তাদের সহায়তা করে')}</div>
             </div>
           </div>
           <label className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100 cursor-pointer whitespace-nowrap shrink-0">
@@ -1085,45 +1016,6 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
             <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
           </label>
         </div>
-
-        {/* Feature 1 — Image-to-Grievance: AI reads the photo, drafts the description & routes it */}
-        {evidencePreview && (
-          <div className="space-y-2">
-            <button
-              type="button"
-              disabled={imageAnalyzing || !uploadedBase64}
-              onClick={handleAutoFillFromImage}
-              className="w-full py-2 px-4 text-sm font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] hover-lift disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors flex items-center justify-center gap-2"
-            >
-              {imageAnalyzing ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Sparkles className="w-4 h-4" />
-              )}
-              {imageAnalyzing
-                ? t('Analyzing photo with AI...', 'এআই দিয়ে ছবি বিশ্লেষণ চলছে...')
-                : t('Auto-fill with AI', 'AI দিয়ে বিবরণ লিখুন')}
-            </button>
-            {imageAnalysisNote && (
-              <div
-                className={`px-3 py-2 rounded-lg border text-xs flex items-start gap-2 ${
-                  imageAnalysisNote.type === 'ok'
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : imageAnalysisNote.type === 'warn'
-                      ? 'bg-amber-50 border-amber-200 text-amber-900'
-                      : 'bg-red-50 border-red-200 text-red-800'
-                }`}
-              >
-                {imageAnalysisNote.type === 'ok' ? (
-                  <Sparkles className="w-4 h-4 shrink-0 mt-0.5" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                )}
-                <span>{imageAnalysisNote.text}</span>
-              </div>
-            )}
-          </div>
-        )}
 
         {errorMsg && (
           <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">

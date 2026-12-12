@@ -16,6 +16,7 @@ import { api, formatSlaCountdown, STATUS_LABELS, TIER_LABELS } from '../lib/api'
 import type { Complaint, DoptorSeat } from '../shared/types';
 import { useLang } from '../lib/i18n';
 import { AiVerificationBadge } from './AiVerificationBadge';
+import { AiPhotoVerificationCard } from './AiPhotoVerificationCard';
 import { ExecutiveBriefingCard } from './ExecutiveBriefingCard';
 
 interface DeptHeadPortalViewProps {
@@ -694,6 +695,14 @@ export const DeptHeadPortalView: React.FC<DeptHeadPortalViewProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* AI Photo Verification — authenticity verdict for the citizen's evidence photo */}
+              <AiPhotoVerificationCard
+                complaintId={selectedCase.id}
+                photoUrls={selectedCase.evidenceMediaUrls}
+                verification={selectedCase.imageVerification}
+                onRefresh={onRefresh}
+              />
 
               {/* Resolution Report */}
               {selectedCase.resolutionReport && (

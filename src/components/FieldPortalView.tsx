@@ -13,6 +13,7 @@ import {
 import { api, formatSlaCountdown, STATUS_LABELS, TIER_LABELS } from '../lib/api';
 import { useLang } from '../lib/i18n';
 import { AiVerificationBadge } from './AiVerificationBadge';
+import { AiPhotoVerificationCard } from './AiPhotoVerificationCard';
 import { OfficerCopilotPanel } from './OfficerCopilotPanel';
 import type {
   AuthUser,
@@ -321,6 +322,15 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
 
               {/* AI Co-pilot (Feature 4) */}
               <OfficerCopilotPanel complaintId={selected.id} />
+
+              {/* AI Photo Verification — citizen's reported photo + authenticity verdict */}
+              <AiPhotoVerificationCard
+                complaintId={selected.id}
+                photoUrls={selected.evidenceMediaUrls}
+                verification={selected.imageVerification}
+                showThumbnails
+                onRefresh={onRefresh}
+              />
 
               {feedback && (
                 <div

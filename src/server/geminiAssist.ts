@@ -4,6 +4,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import type {
   ExecutiveBriefing,
   ImageGrievanceAnalysis,
+  ImageVerification,
   OfficerCopilotResult,
   ResolutionVerification,
 } from '../shared/types.ts';
@@ -241,6 +242,51 @@ If it is NOT a civic issue, set isCivicIssue=false and give a short, polite bili
     console.warn('[geminiAssist] analyzeImageToGrievance failed:', (err as Error)?.message ?? err);
     return unavailable;
   }
+}
+
+// ===========================================================================
+// Photo authenticity verification (officer / ministry facing)
+// ---------------------------------------------------------------------------
+// Reuses the civic-issue vision analysis above, but returns the officer-facing
+// ImageVerification shape (isGenuineIssue + bilingual reason). Runs in the
+// background on submission and on demand from the officer portals. Never throws:
+// when Gemini is unavailable it returns available=false (treated as "not yet
+// verified / manual review"), and never pre-judges the citizen's photo as fake.
+// ===========================================================================
+
+export async function verifyImageAuthenticity(input: {
+  imageBase64?: string;
+  imageMimeType?: string;
+  imageUrl?: string;
+}): Promise<ImageVerification> {
+  const now = () => new Date().toISOString();
+  const analysis = await analyzeImageToGrievance(input);
+
+  if (!analysis.available) {
+    return {
+      available: false,
+      isGenuineIssue: true, // do not flag a citizen's photo as fake just because AI is down
+      confidence: 0,
+      summaryEn: 'Automated photo verification is unavailable right now — manual officer review needed.',
+      summaryBn: 'স্বয়ংক্রিয় ছবি যাচাই এই মুহূর্তে উপলব্ধ নয় — কর্মকর্তার ম্যানুয়াল পর্যালোচনা প্রয়োজন।',
+      engine: 'unavailable',
+      checkedAt: now(),
+    };
+  }
+
+  return {
+    available: true,
+    isGenuineIssue: analysis.isCivicIssue,
+    confidence: analysis.confidence,
+    summaryEn: analysis.isCivicIssue
+      ? analysis.descriptionEn || 'The photo appears to show a genuine public civic issue.'
+      : analysis.rejectionReasonEn || 'This photo may be irrelevant or not a genuine civic issue — please review.',
+    summaryBn: analysis.isCivicIssue
+      ? analysis.descriptionBn || 'ছবিটি একটি প্রকৃত নাগরিক/সরকারি সমস্যা বলে মনে হচ্ছে।'
+      : analysis.rejectionReasonBn || 'এই ছবিটি অপ্রাসঙ্গিক বা প্রকৃত নাগরিক সমস্যা না-ও হতে পারে — অনুগ্রহ করে পর্যালোচনা করুন।',
+    engine: 'gemini',
+    checkedAt: now(),
+  };
 }
 
 // ===========================================================================

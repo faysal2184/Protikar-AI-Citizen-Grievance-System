@@ -307,6 +307,13 @@ export interface Complaint {
   duplicateCount?: number;
   /** If set, this report was detected as a duplicate of the referenced (canonical) complaint id. */
   duplicateOfId?: string | null;
+  /**
+   * AI (Gemini Vision) authenticity verdict for the citizen's attached photo,
+   * surfaced to the receiving officer/ministry. Populated in the background on
+   * submission, or on demand when an officer clicks "Verify Photo with AI".
+   * Optional/nullable: absent = not analysed yet (officer can trigger it).
+   */
+  imageVerification?: ImageVerification | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -362,6 +369,22 @@ export interface AiTriageResult {
 // before/after verification, executive briefing). Each carries `available`
 // so the UI can degrade gracefully when GEMINI_API_KEY is absent/rate-limited.
 // ===========================================================================
+
+/**
+ * AI photo-authenticity verdict for a citizen's attached evidence photo. Stored
+ * on the Complaint and shown to the receiving officer/ministry (NOT the citizen).
+ * `available: false` means Gemini could not analyse it — treat as "not verified
+ * yet / manual review", never as a rejection.
+ */
+export interface ImageVerification {
+  available: boolean;
+  isGenuineIssue: boolean;
+  confidence: number;
+  summaryEn: string;
+  summaryBn: string;
+  engine: 'gemini' | 'unavailable';
+  checkedAt: string;
+}
 
 /** Feature 1 — Image-to-Grievance (Citizen Portal). */
 export interface ImageGrievanceAnalysis {

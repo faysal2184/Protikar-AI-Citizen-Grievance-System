@@ -15,6 +15,7 @@ import type {
   GisJurisdiction,
   HoldReasonCode,
   ImageGrievanceAnalysis,
+  ImageVerification,
   IntakeChannel,
   MasterCluster,
   OfficerCopilotResult,
@@ -180,6 +181,13 @@ export const api = {
     }),
   officerAssist: (complaintId: string) =>
     apiJson<OfficerCopilotResult>('/api/ai/officer-assist', {
+      method: 'POST',
+      body: JSON.stringify({ complaintId }),
+    }),
+  // Officer/ministry-facing photo authenticity check — verifies the citizen's
+  // attached photo and persists the verdict onto the complaint.
+  verifyImage: (complaintId: string) =>
+    apiJson<ImageVerification>('/api/ai/verify-image', {
       method: 'POST',
       body: JSON.stringify({ complaintId }),
     }),

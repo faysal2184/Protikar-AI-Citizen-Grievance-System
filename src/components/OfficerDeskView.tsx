@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api, formatSlaCountdown, STATUS_LABELS, TIER_LABELS } from '../lib/api';
 import { useLang } from '../lib/i18n';
+import { AiPhotoVerificationCard } from './AiPhotoVerificationCard';
 import type { Complaint, DoptorSeat, HoldReasonCode } from '../shared/types';
 
 interface OfficerDeskViewProps {
@@ -294,6 +295,15 @@ export const OfficerDeskView: React.FC<OfficerDeskViewProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* AI Photo Verification — citizen photo + authenticity verdict for the officer */}
+              <AiPhotoVerificationCard
+                complaintId={selected.id}
+                photoUrls={selected.evidenceMediaUrls}
+                verification={selected.imageVerification}
+                showThumbnails
+                onRefresh={onRefresh}
+              />
 
               {feedback && (
                 <div
