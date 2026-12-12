@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { api, formatSlaCountdown, STATUS_LABELS, TIER_LABELS } from '../lib/api';
 import { useLang } from '../lib/i18n';
+import { AiVerificationBadge } from './AiVerificationBadge';
 import type {
   AiTriageResult,
   AuditLogEntry,
@@ -112,7 +113,13 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
   onTabChange,
   onRefresh,
 }) => {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const speechRecognitionSupported =
+    typeof window !== 'undefined' &&
+    Boolean(
+      (window as unknown as { SpeechRecognition?: unknown }).SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
+    );
   const [rawText, setRawText] = useState('');
   const [selectedLocIdx, setSelectedLocIdx] = useState(0);
   const [pinLat, setPinLat] = useState(LOCATION_PRESETS[0].lat);
@@ -132,9 +139,16 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
   const [uploadedBase64, setUploadedBase64] = useState<string | undefined>(undefined);
   const [uploadedMime, setUploadedMime] = useState<string | undefined>(undefined);
 
+  // Image-to-Grievance (Feature 1) state
+  const [imageAnalyzing, setImageAnalyzing] = useState(false);
+  const [imageAnalysisNote, setImageAnalysisNote] = useState<
+    { type: 'ok' | 'warn' | 'err'; text: string } | null
+  >(null);
+
   // Voice recording & real-time waveform state
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState('');
+  const [voiceLang, setVoiceLang] = useState<'bn-BD' | 'en-US'>('bn-BD');
   const [waveformBars, setWaveformBars] = useState<number[]>(() => Array(20).fill(14));
   const audioStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -361,7 +375,7 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
           onend: () => void;
           start: () => void;
         };
-        rec.lang = 'bn-BD';
+        rec.lang = voiceLang;
         rec.onresult = (ev) => {
           const transcript = ev.results[0]?.[0]?.transcript;
           if (transcript) {
@@ -412,10 +426,14 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
         )
       );
       if (tick === 16) {
-        const sampleBn =
-          'উত্তরা ৯ নম্বর সেক্টরে ট্রান্সফরমার বিকল হয়ে ২৪ ঘণ্টা ধরে বিদ্যুৎ নেই ও রাস্তায় পানি জমে আছে।';
-        setVoiceTranscript(sampleBn);
-        setRawText(sampleBn);
+        // Only seed a demo transcript when the browser has no live Web Speech API —
+        // a supported browser keeps whatever its recognizer actually heard.
+        if (!speechRecognitionSupported) {
+          const sampleBn =
+            'উত্তরা ৯ নম্বর সেক্টরে ট্রান্সফরমার বিকল হয়ে ২৪ ঘণ্টা ধরে বিদ্যুৎ নেই ও রাস্তায় পানি জমে আছে।';
+          setVoiceTranscript(sampleBn);
+          setRawText(sampleBn);
+        }
         stopVoiceRecording();
       }
     }, 110);
@@ -430,18 +448,20 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
       setEvidencePreview(result);
       setUploadedBase64(result);
       setUploadedMime(file.type || 'image/jpeg');
+      setImageAnalysisNote(null);
     };
     reader.readAsDataURL(file);
   };
 
-  const handleAiCheck = async () => {
-    if (!rawText.trim()) return;
+  const handleAiCheck = async (textOverride?: string) => {
+    const text = (typeof textOverride === 'string' ? textOverride : rawText).trim();
+    if (!text) return;
     setErrorMsg(null);
     setPreviewLoading(true);
     setPreviewResult(null);
     try {
       const result = await api.previewAiTriage({
-        complaint_text: rawText,
+        complaint_text: text,
         area_type: 'urban',
         lat: pinLat,
         lng: pinLng,
@@ -451,6 +471,56 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
       setErrorMsg(err instanceof Error ? err.message : t('AI Check service error','এআই চেক সেবায় ত্রুটি'));
     } finally {
       setPreviewLoading(false);
+    }
+  };
+
+  // Feature 1 — Image-to-Grievance: verify the civic photo, draft a bilingual
+  // description into the textarea, then trigger JanataVoice-BD AI routing.
+  const handleAutoFillFromImage = async () => {
+    if (!uploadedBase64) return;
+    setImageAnalyzing(true);
+    setImageAnalysisNote(null);
+    try {
+      const r = await api.analyzeImage({ imageBase64: uploadedBase64, imageMimeType: uploadedMime });
+      if (!r.available) {
+        setImageAnalysisNote({
+          type: 'warn',
+          text: t(
+            'AI auto-fill is unavailable right now — please type your description below.',
+            'এআই স্বয়ংক্রিয় পূরণ এই মুহূর্তে উপলব্ধ নয় — অনুগ্রহ করে নিচে বিবরণ নিজে লিখুন।',
+          ),
+        });
+        return;
+      }
+      if (!r.isCivicIssue) {
+        setImageAnalysisNote({
+          type: 'err',
+          text: t(
+            r.rejectionReasonEn || 'This photo does not look like a civic issue. Please upload a photo of the actual problem.',
+            r.rejectionReasonBn || 'এই ছবিটি নাগরিক সমস্যা বলে মনে হচ্ছে না। অনুগ্রহ করে প্রকৃত সমস্যার ছবি আপলোড করুন।',
+          ),
+        });
+        return;
+      }
+      const desc = lang === 'bn' ? r.descriptionBn || r.descriptionEn : r.descriptionEn || r.descriptionBn;
+      if (desc) {
+        setRawText(desc);
+        setImageAnalysisNote({
+          type: 'ok',
+          text: `${t('Description drafted by AI from your photo.', 'আপনার ছবি থেকে এআই বিবরণ খসড়া করেছে।')}${
+            r.suggestedCategory ? ` · ${r.suggestedCategory}` : ''
+          }`,
+        });
+        // Trigger JanataVoice-BD AI routing preview on the generated text.
+        void handleAiCheck(desc);
+      }
+    } catch (err) {
+      setImageAnalysisNote({
+        type: 'err',
+        text: err instanceof Error ? err.message : t('Image analysis failed', 'ছবি বিশ্লেষণ ব্যর্থ হয়েছে'),
+      });
+    } finally {
+      setImageAnalyzing(false);
     }
   };
 
@@ -868,31 +938,49 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
 
         {/* Voice Recording Widget with Real-Time Waveform */}
         <div className="p-3 bg-[#F7FAF8] border border-[#D5E8E0] rounded-lg space-y-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-800">
-              {t('Bangla Voice Recorder & STT Preview','বাংলা ভয়েস রেকর্ডার ও এসটিটি প্রিভিউ')}
+              {t('Voice Recorder & STT Preview','ভয়েস রেকর্ডার ও এসটিটি প্রিভিউ')}
             </span>
-            <button
-              type="button"
-              onClick={handleToggleVoiceRecord}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 ${
-                isRecordingVoice
-                  ? 'bg-red-700 text-white'
-                  : 'bg-[#006A4E] text-white hover:bg-[#00523C]'
-              }`}
-            >
-              {isRecordingVoice ? (
-                <>
-                  <Square className="w-3 h-3" />
-                  {t('Stop Recording','রেকর্ডিং বন্ধ করুন')}
-                </>
-              ) : (
-                <>
-                  <Mic className="w-3.5 h-3.5" />
-                  {t('Record Voice','ভয়েস রেকর্ড করুন')}
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-2">
+              {/* Bangla / English speech-recognition language toggle */}
+              <div className="flex items-center gap-1 bg-white border border-[#D5E8E0] rounded-md p-0.5">
+                {(['bn-BD', 'en-US'] as const).map((l) => (
+                  <button
+                    key={l}
+                    type="button"
+                    disabled={isRecordingVoice}
+                    onClick={() => setVoiceLang(l)}
+                    className={`px-2 py-0.5 text-[11px] font-semibold rounded disabled:opacity-60 ${
+                      voiceLang === l ? 'bg-[#006A4E] text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    {l === 'bn-BD' ? 'বাংলা' : 'Eng'}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleToggleVoiceRecord}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 ${
+                  isRecordingVoice
+                    ? 'bg-red-700 text-white'
+                    : 'bg-[#006A4E] text-white hover:bg-[#00523C]'
+                }`}
+              >
+                {isRecordingVoice ? (
+                  <>
+                    <Square className="w-3 h-3" />
+                    {t('Stop Recording','রেকর্ডিং বন্ধ করুন')}
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3.5 h-3.5" />
+                    {t('Record Voice','ভয়েস রেকর্ড করুন')}
+                  </>
+                )}
+              </button>
+            </div>
           </div>
           <div className="h-7 flex items-center gap-1 px-1">
             {waveformBars.map((h, i) => (
@@ -905,9 +993,32 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
               />
             ))}
           </div>
+          {!speechRecognitionSupported && (
+            <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+              {t(
+                'Live voice recognition isn’t supported in this browser. Please type your complaint below, or try Chrome/Edge.',
+                'এই ব্রাউজারে লাইভ ভয়েস রিকগনিশন সমর্থিত নয়। অনুগ্রহ করে নিচে অভিযোগ টাইপ করুন, অথবা Chrome/Edge ব্যবহার করুন।',
+              )}
+            </div>
+          )}
           {voiceTranscript && (
-            <div className="text-[11px] text-[#006A4E] bg-white border border-[#D5E8E0] rounded px-2.5 py-1.5">
-              {t('Transcript:','ট্রান্সক্রিপ্ট:')} {voiceTranscript}
+            <div className="space-y-1.5">
+              <div className="text-[11px] text-[#006A4E] bg-white border border-[#D5E8E0] rounded px-2.5 py-1.5">
+                {t('Transcript:','ট্রান্সক্রিপ্ট:')} {voiceTranscript}
+              </div>
+              <button
+                type="button"
+                disabled={previewLoading || !rawText.trim()}
+                onClick={() => handleAiCheck()}
+                className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] disabled:opacity-50 rounded-md inline-flex items-center gap-1.5"
+              >
+                {previewLoading ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3 h-3" />
+                )}
+                {t('AI Check','AI চেক করুন')}
+              </button>
             </div>
           )}
         </div>
@@ -933,7 +1044,7 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
             <button
               type="button"
               disabled={previewLoading || !rawText.trim()}
-              onClick={handleAiCheck}
+              onClick={() => handleAiCheck()}
               className="w-full py-2 px-4 text-sm font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] hover-lift disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors flex items-center justify-center gap-2"
             >
               {previewLoading ? (
@@ -974,6 +1085,45 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
             <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
           </label>
         </div>
+
+        {/* Feature 1 — Image-to-Grievance: AI reads the photo, drafts the description & routes it */}
+        {evidencePreview && (
+          <div className="space-y-2">
+            <button
+              type="button"
+              disabled={imageAnalyzing || !uploadedBase64}
+              onClick={handleAutoFillFromImage}
+              className="w-full py-2 px-4 text-sm font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] hover-lift disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors flex items-center justify-center gap-2"
+            >
+              {imageAnalyzing ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Sparkles className="w-4 h-4" />
+              )}
+              {imageAnalyzing
+                ? t('Analyzing photo with AI...', 'এআই দিয়ে ছবি বিশ্লেষণ চলছে...')
+                : t('Auto-fill with AI', 'AI দিয়ে বিবরণ লিখুন')}
+            </button>
+            {imageAnalysisNote && (
+              <div
+                className={`px-3 py-2 rounded-lg border text-xs flex items-start gap-2 ${
+                  imageAnalysisNote.type === 'ok'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : imageAnalysisNote.type === 'warn'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                }`}
+              >
+                {imageAnalysisNote.type === 'ok' ? (
+                  <Sparkles className="w-4 h-4 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
+                <span>{imageAnalysisNote.text}</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {errorMsg && (
           <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">
@@ -1323,6 +1473,9 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
                         className="w-full h-24 object-cover rounded-md border border-[#D5E8E0]"
                       />
                       <div className="sm:col-span-2 space-y-2">
+                        {c.resolutionReport.aiVerification && (
+                          <AiVerificationBadge verification={c.resolutionReport.aiVerification} />
+                        )}
                         <p className="text-xs text-slate-700">{c.resolutionReport.workSummary}</p>
                         <button
                           type="button"
@@ -1405,6 +1558,13 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
                 />
               </div>
             </div>
+
+            {verifyTicket.resolutionReport.aiVerification && (
+              <AiVerificationBadge
+                verification={verifyTicket.resolutionReport.aiVerification}
+                showReason
+              />
+            )}
 
             <div className="text-xs text-slate-700 bg-slate-50 p-3 rounded-lg border border-slate-200">
               <span className="font-semibold">{t('Field Worker Log:','মাঠকর্মীর লগ:')}</span>{' '}

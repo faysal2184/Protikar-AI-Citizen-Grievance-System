@@ -3,6 +3,7 @@ import L from 'leaflet';
 import { ChevronDown, ChevronUp, Download, FileText, Maximize2, Minimize2, Printer, Radio, Send, ShieldAlert } from 'lucide-react';
 import { api, STATUS_LABELS, TIER_LABELS } from '../lib/api';
 import { useLang } from '../lib/i18n';
+import { ExecutiveBriefingCard } from './ExecutiveBriefingCard';
 import type {
   Complaint,
   CrisisZone,
@@ -252,6 +253,9 @@ export const CabinetPortalView: React.FC<CabinetPortalViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* AI Executive Briefing (Feature 6) */}
+      <ExecutiveBriefingCard />
+
       {/* Disaster Crisis Mode Control Banner */}
       {primaryCrisis && (
         <div

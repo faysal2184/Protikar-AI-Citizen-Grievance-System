@@ -36,6 +36,15 @@ const SLA_HOURS_BY_TIER: Record<UrgencyTier, number> = {
   P4_INFRASTRUCTURE: 720, // 30 days
 };
 
+/** Smart duplicate-case detection: proximity radius (~500m) for linking reports. */
+const DUPLICATE_RADIUS_METERS = 500;
+/** When a cluster of duplicates reaches this many linked reports, auto-escalate priority. */
+const DUPLICATE_ESCALATION_THRESHOLD = 3;
+/** Urgency order (lower index = higher priority) for duplicate-surge escalation. */
+const URGENCY_ORDER: UrgencyTier[] = ['P1_EMERGENCY', 'P2_URGENT', 'P3_STANDARD', 'P4_INFRASTRUCTURE'];
+
+const CLOSED_STATUSES: ComplaintStatus[] = ['CLOSED', 'UNFOUNDED_CLEARED'];
+
 class GrievanceWorkflowStore {
   public citizens: Map<string, CitizenIdentity> = new Map();
   public complaints: Complaint[] = [];
@@ -258,6 +267,160 @@ class GrievanceWorkflowStore {
     return cluster;
   }
 
+  // -------------------------------------------------------------------------
+  // Smart duplicate clustering — link a new report to an existing OPEN case in
+  // the same ~500m area + category/agency (or high text similarity), bump the
+  // parent's duplicateCount, and auto-escalate priority at the threshold.
+  // -------------------------------------------------------------------------
+
+  /** Follow the duplicate chain to the canonical (non-duplicate) parent complaint. */
+  private canonicalComplaint(c: Complaint): Complaint {
+    let current = c;
+    const seen = new Set<string>();
+    while (current.duplicateOfId && !seen.has(current.id)) {
+      seen.add(current.id);
+      const parent = this.complaints.find((x) => x.id === current.duplicateOfId);
+      if (!parent) break;
+      current = parent;
+    }
+    return current;
+  }
+
+  /** Crude Jaccard token overlap for text similarity (0..1). */
+  private textSimilarity(a: string, b: string): number {
+    const tokenize = (s: string) =>
+      new Set(
+        s
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+          .split(/\s+/)
+          .filter((w) => w.length >= 3),
+      );
+    const ta = tokenize(a);
+    const tb = tokenize(b);
+    if (ta.size === 0 || tb.size === 0) return 0;
+    let inter = 0;
+    for (const w of ta) if (tb.has(w)) inter += 1;
+    return inter / (ta.size + tb.size - inter);
+  }
+
+  /** Find the canonical open complaint this new report duplicates, if any. */
+  private detectDuplicateParent(candidate: Complaint, excludeIds: Set<string>): Complaint | null {
+    // Scan oldest-first so the earliest report becomes the canonical parent.
+    for (let i = this.complaints.length - 1; i >= 0; i -= 1) {
+      const existing = this.complaints[i];
+      if (excludeIds.has(existing.id)) continue;
+      if (existing.id === candidate.id) continue;
+      if (CLOSED_STATUSES.includes(existing.status)) continue;
+      // Never collapse intentional compound siblings into one another.
+      if (candidate.parentCaseId && existing.parentCaseId === candidate.parentCaseId) continue;
+
+      const distance = haversineDistanceMeters(candidate.lat, candidate.lng, existing.lat, existing.lng);
+      if (distance > DUPLICATE_RADIUS_METERS) continue;
+
+      const sameCategory = existing.aiCategoryCode === candidate.aiCategoryCode;
+      const sameAgency = existing.agencyCode === candidate.agencyCode;
+      const textMatch = this.textSimilarity(existing.rawTextOriginal, candidate.rawTextOriginal) >= 0.45;
+      if (sameCategory || sameAgency || textMatch) {
+        return this.canonicalComplaint(existing);
+      }
+    }
+    return null;
+  }
+
+  private linkDuplicateToParent(parent: Complaint, duplicate: Complaint): void {
+    const now = new Date();
+    parent.duplicateCount = (parent.duplicateCount ?? 0) + 1;
+    parent.updatedAt = now.toISOString();
+
+    this.appendAuditLog({
+      complaintId: parent.id,
+      actorType: 'AI_TRIAGE',
+      actorEkid: 'duplicate-cluster-ai',
+      actorRole: 'SYSTEM',
+      actorIdentifier: 'duplicate-cluster-ai',
+      eventType: 'DUPLICATE_REPORT_LINKED',
+      fromStatus: null,
+      toStatus: null,
+      payload: {
+        duplicateComplaintId: duplicate.id,
+        duplicateTrackingCode: duplicate.trackingCode,
+        duplicateCount: parent.duplicateCount,
+        distanceMeters: Number(
+          haversineDistanceMeters(parent.lat, parent.lng, duplicate.lat, duplicate.lng).toFixed(1),
+        ),
+      },
+    });
+
+    // Auto-escalate the parent's priority once enough duplicates accumulate.
+    if (
+      parent.duplicateCount >= DUPLICATE_ESCALATION_THRESHOLD &&
+      !CLOSED_STATUSES.includes(parent.status)
+    ) {
+      const currentIdx = URGENCY_ORDER.indexOf(parent.urgencyTier);
+      if (currentIdx > 0) {
+        const prevTier = parent.urgencyTier;
+        const higherTier = URGENCY_ORDER[currentIdx - 1];
+        parent.urgencyTier = higherTier;
+        parent.slaDeadlineAt = this.computeSlaDeadline(
+          new Date(parent.slaStartedAt),
+          higherTier,
+        ).toISOString();
+        this.appendAuditLog({
+          complaintId: parent.id,
+          actorType: 'AI_TRIAGE',
+          actorEkid: 'duplicate-cluster-ai',
+          actorRole: 'SYSTEM',
+          actorIdentifier: 'duplicate-cluster-ai',
+          eventType: 'DUPLICATE_SURGE_PRIORITY_ESCALATED',
+          fromStatus: parent.status,
+          toStatus: parent.status,
+          payload: {
+            fromTier: prevTier,
+            toTier: higherTier,
+            duplicateCount: parent.duplicateCount,
+            threshold: DUPLICATE_ESCALATION_THRESHOLD,
+          },
+        });
+      }
+    }
+  }
+
+  /** Public read accessor used by AI-assist endpoints. */
+  public getComplaintById(id: string): Complaint | undefined {
+    return this.complaints.find((c) => c.id === id);
+  }
+
+  /** Persist a Gemini before/after verification verdict onto a resolution report. */
+  public attachResolutionAiVerification(
+    complaintId: string,
+    verification: NonNullable<Complaint['resolutionReport']>['aiVerification'],
+  ): Complaint {
+    const c = this.findComplaintOrThrow(complaintId);
+    if (!c.resolutionReport) {
+      throw new Error('No resolution report exists for this complaint.');
+    }
+    c.resolutionReport.aiVerification = verification ?? null;
+    c.updatedAt = new Date().toISOString();
+    this.appendAuditLog({
+      complaintId: c.id,
+      actorType: 'AI_TRIAGE',
+      actorEkid: 'resolution-verify-ai',
+      actorRole: 'SYSTEM',
+      actorIdentifier: 'resolution-verify-ai',
+      eventType: 'AI_RESOLUTION_VERIFICATION_ATTACHED',
+      fromStatus: null,
+      toStatus: null,
+      payload: {
+        available: verification?.available ?? false,
+        verified: verification?.verified ?? false,
+        confidence: verification?.confidence ?? 0,
+        engine: verification?.engine ?? 'unavailable',
+      },
+    });
+    return c;
+  }
+
   public verifyAuditChain(): { valid: boolean; checkedCount: number; brokenAtSeqId: number | null } {
     let expectedPrev = '0'.repeat(64);
     for (const log of this.auditLogs) {
@@ -331,6 +494,7 @@ class GrievanceWorkflowStore {
     const activeCrisis = this.findActiveCrisisForPoint(params.lat, params.lng);
 
     const createdTickets: Complaint[] = [];
+    const createdIds = new Set<string>();
 
     for (const sub of params.triage.subTickets) {
       const id = crypto.randomUUID();
@@ -399,12 +563,25 @@ class GrievanceWorkflowStore {
         voiceTranscript: params.voiceTranscript ?? null,
         evidenceMediaUrls: params.evidenceUrls,
         resolutionReport: null,
+        duplicateCount: 0,
+        duplicateOfId: null,
         createdAt: now.toISOString(),
         updatedAt: now.toISOString(),
       };
 
+      // Feature: smart duplicate clustering — link to an existing nearby open case.
+      const duplicateParent = this.detectDuplicateParent(complaint, createdIds);
+      if (duplicateParent) {
+        complaint.duplicateOfId = duplicateParent.id;
+      }
+
       this.complaints.unshift(complaint);
       createdTickets.push(complaint);
+      createdIds.add(complaint.id);
+
+      if (duplicateParent) {
+        this.linkDuplicateToParent(duplicateParent, complaint);
+      }
 
       this.appendAuditLog({
         complaintId: complaint.id,
@@ -1375,6 +1552,8 @@ class GrievanceWorkflowStore {
       status: 'IN_PROGRESS',
       evidenceMediaUrls: ['/src/assets/images/evidence_water_road_1795370129676.jpg'],
       resolutionReport: null,
+      duplicateCount: 3,
+      duplicateOfId: null,
       createdAt: hoursAgo(3.5),
       updatedAt: hoursAgo(1.2),
     };

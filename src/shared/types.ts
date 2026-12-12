@@ -161,6 +161,22 @@ export interface GisJurisdiction {
   polygonCoords: [number, number][];
 }
 
+/**
+ * AI (Gemini Vision) before/after resolution-proof verdict, attached to a
+ * ResolutionReport when the verification endpoint has run. Optional/nullable so
+ * existing reports (and the graceful no-Gemini path) stay valid.
+ */
+export interface ResolutionAiVerification {
+  /** false = Gemini was unavailable or images were missing — treat as "manual review". */
+  available: boolean;
+  verified: boolean;
+  confidence: number;
+  reasonEn: string;
+  reasonBn: string;
+  engine: 'gemini' | 'unavailable';
+  checkedAt: string;
+}
+
 export interface ResolutionReport {
   id: string;
   complaintId: string;
@@ -177,6 +193,8 @@ export interface ResolutionReport {
   officerRebuttalNote: string | null;
   officerRebuttalUrl: string | null;
   rebuttalDeadlineAt: string | null;
+  /** AI before/after verification verdict (feature: Resolution Verification). */
+  aiVerification?: ResolutionAiVerification | null;
   createdAt: string;
   verifiedAt: string | null;
 }
@@ -285,6 +303,10 @@ export interface Complaint {
   voiceTranscript?: string | null;
   evidenceMediaUrls: string[];
   resolutionReport: ResolutionReport | null;
+  /** Smart duplicate clustering: count of later reports linked to this case as duplicates. */
+  duplicateCount?: number;
+  /** If set, this report was detected as a duplicate of the referenced (canonical) complaint id. */
+  duplicateOfId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -333,4 +355,65 @@ export interface AiTriageResult {
     slaTier?: string;
     jurisdictionAmbiguity?: string;
   };
+}
+
+// ===========================================================================
+// Gemini-assist feature results (image→grievance, officer co-pilot,
+// before/after verification, executive briefing). Each carries `available`
+// so the UI can degrade gracefully when GEMINI_API_KEY is absent/rate-limited.
+// ===========================================================================
+
+/** Feature 1 — Image-to-Grievance (Citizen Portal). */
+export interface ImageGrievanceAnalysis {
+  /** false = Gemini unavailable; the UI keeps the citizen's own text untouched. */
+  available: boolean;
+  /** false = not a genuine civic issue (selfie / irrelevant / random photo). */
+  isCivicIssue: boolean;
+  confidence: number;
+  descriptionEn: string;
+  descriptionBn: string;
+  suggestedCategory: string;
+  suggestedAgency?: string;
+  /** Bilingual rejection text shown when isCivicIssue === false. */
+  rejectionReasonEn?: string;
+  rejectionReasonBn?: string;
+  engine: 'gemini' | 'unavailable';
+}
+
+/** Feature 4 — Officer AI Co-pilot (Triage & Field Agent Portals). */
+export interface OfficerCopilotResult {
+  /** true even on the deterministic fallback — this feature always returns usable text. */
+  available: boolean;
+  summaryEn: string;
+  summaryBn: string;
+  draftReplyEn: string;
+  draftReplyBn: string;
+  engine: 'gemini' | 'fallback';
+}
+
+/** Feature 5 — Before vs. After Resolution Verification (Field Agent & Dept Head). */
+export interface ResolutionVerification {
+  available: boolean;
+  verified: boolean;
+  confidence: number;
+  reasonEn: string;
+  reasonBn: string;
+  engine: 'gemini' | 'unavailable';
+}
+
+/** Feature 6 — Cabinet / Executive AI Insights (Department Head & Cabinet). */
+export interface ExecutiveBriefing {
+  available: boolean;
+  generatedAt: string;
+  cached: boolean;
+  bullets: Array<{ en: string; bn: string }>;
+  stats: {
+    total: number;
+    open: number;
+    slaBreaches: number;
+    emergencies: number;
+    escalated: number;
+    topHotspots: Array<{ label: string; count: number }>;
+  };
+  engine: 'gemini' | 'fallback';
 }

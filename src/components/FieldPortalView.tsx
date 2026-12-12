@@ -1,8 +1,26 @@
 import React, { useMemo, useState } from 'react';
-import { Camera, CheckCircle2, MapPin, Navigation, Truck, Wrench, AlertOctagon } from 'lucide-react';
+import {
+  AlertOctagon,
+  Camera,
+  CheckCircle2,
+  Loader2,
+  MapPin,
+  Navigation,
+  Sparkles,
+  Truck,
+  Wrench,
+} from 'lucide-react';
 import { api, formatSlaCountdown, STATUS_LABELS, TIER_LABELS } from '../lib/api';
 import { useLang } from '../lib/i18n';
-import type { AuthUser, Complaint, FieldProgressStatus, UrgencyTier } from '../shared/types';
+import { AiVerificationBadge } from './AiVerificationBadge';
+import { OfficerCopilotPanel } from './OfficerCopilotPanel';
+import type {
+  AuthUser,
+  Complaint,
+  FieldProgressStatus,
+  ResolutionVerification,
+  UrgencyTier,
+} from '../shared/types';
 
 interface FieldPortalViewProps {
   user: AuthUser;
@@ -53,12 +71,82 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  // Feature 5 — before/after AI verification state.
+  const [aiVerifyBusy, setAiVerifyBusy] = useState(false);
+  const [aiVerifyResult, setAiVerifyResult] = useState<ResolutionVerification | null>(null);
+
   const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
     const reader = new FileReader();
-    reader.onload = () => setAfterPhotoUrl(String(reader.result || afterPhotoUrl));
+    reader.onload = () => {
+      setAfterPhotoUrl(String(reader.result || afterPhotoUrl));
+      setAiVerifyResult(null); // after photo changed — stale verdict no longer applies
+    };
     reader.readAsDataURL(f);
+  };
+
+  const handleAiVerify = async () => {
+    if (!selected) return;
+    setAiVerifyBusy(true);
+    setAiVerifyResult(null);
+    try {
+      // The "before" photo is read server-side from the complaint in memory;
+      // only the (possibly newly uploaded) "after" photo is sent over the wire.
+      const r = await api.verifyResolution({
+        complaintId: selected.id,
+        afterImageUrl: afterPhotoUrl,
+      });
+      setAiVerifyResult(r);
+    } catch {
+      setAiVerifyResult({
+        available: false,
+        verified: false,
+        confidence: 0,
+        reasonEn: 'Automated verification could not complete. Please review manually.',
+        reasonBn: 'স্বয়ংক্রিয় যাচাই সম্পন্ন করা যায়নি। অনুগ্রহ করে ম্যানুয়ালি পর্যালোচনা করুন।',
+        engine: 'unavailable',
+      });
+    } finally {
+      setAiVerifyBusy(false);
+    }
+  };
+
+  const handleSubmitCompletion = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.submitResolution(selected.id, {
+        supervisorSignedBySeatId: 'EXEC_ENG_WASA_MODS4',
+        afterPhotoUrl,
+        afterLat: Number(afterLat || selected.lat),
+        afterLng: Number(afterLng || selected.lng),
+        workSummary: materialsUsed ? `${workSummary} [Materials: ${materialsUsed}]` : workSummary,
+      });
+      // Feature 5: run & persist the AI before/after verdict so the Dept Head sees it too.
+      try {
+        const v = await api.verifyResolution({ complaintId: selected.id });
+        setAiVerifyResult(v);
+      } catch {
+        /* non-fatal — resolution is already submitted */
+      }
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: t(
+          'Completion report submitted. Ticket moved to PENDING_CITIZEN_VERIFY for Two-Key citizen sign-off.',
+          'সম্পন্নকরণ প্রতিবেদন দাখিল করা হয়েছে। দ্বৈত-যাচাই নাগরিক অনুমোদনের জন্য টিকিট PENDING_CITIZEN_VERIFY-তে স্থানান্তরিত।',
+        ),
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : t('Field action failed', 'মাঠ কার্যক্রম ব্যর্থ হয়েছে'),
+      });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleGpsCheckIn = () => {
@@ -162,6 +250,7 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
                     setAfterLng(c.lng.toFixed(5));
                     setGpsCheckedIn(false);
                     setFeedback(null);
+                    setAiVerifyResult(null);
                   }}
                   className={`w-full text-left px-4 py-3.5 transition-colors flex flex-wrap items-start justify-between gap-3 ${
                     isSelected ? 'bg-[#F7FAF8]' : 'hover:bg-slate-50'
@@ -229,6 +318,9 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
                 <h3 className="text-base font-semibold text-slate-900">{selected.titleSummary}</h3>
                 <p className="text-xs text-slate-600">{selected.rawTextOriginal}</p>
               </div>
+
+              {/* AI Co-pilot (Feature 4) */}
+              <OfficerCopilotPanel complaintId={selected.id} />
 
               {feedback && (
                 <div
@@ -311,6 +403,46 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
                   </div>
                 </div>
 
+                {/* AI Before/After Verification (Feature 5) */}
+                <div className="rounded-lg border border-[#D5E8E0] bg-[#F7FAF8] p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-800">
+                      {t('AI Before/After Verification', 'এআই পূর্ব/পরবর্তী যাচাই')}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={aiVerifyBusy}
+                      onClick={handleAiVerify}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] disabled:opacity-50 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      {aiVerifyBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      {t('Verify with AI', 'এআই দিয়ে যাচাই করুন')}
+                    </button>
+                  </div>
+                  {aiVerifyBusy && <AiVerificationBadge loading />}
+                  {!aiVerifyBusy && aiVerifyResult && (
+                    <AiVerificationBadge
+                      verification={{ ...aiVerifyResult, checkedAt: new Date().toISOString() }}
+                      showReason
+                    />
+                  )}
+                  {!aiVerifyBusy && !aiVerifyResult && selected.resolutionReport?.aiVerification && (
+                    <AiVerificationBadge verification={selected.resolutionReport.aiVerification} showReason />
+                  )}
+                  {!aiVerifyBusy && !aiVerifyResult && !selected.resolutionReport?.aiVerification && (
+                    <p className="text-[11px] text-slate-500">
+                      {t(
+                        'Compare the citizen’s before photo with your after photo. Verification also runs automatically on submit.',
+                        'নাগরিকের পূর্ববর্তী ছবি ও আপনার পরবর্তী ছবি তুলনা করুন। জমা দেওয়ার সময়ও স্বয়ংক্রিয়ভাবে যাচাই চলে।',
+                      )}
+                    </p>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] text-slate-500 mb-0.5">{t('After Lat', 'পরবর্তী অক্ষাংশ')}</label>
@@ -359,21 +491,7 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() =>
-                    runAction(
-                      () =>
-                        api.submitResolution(selected.id, {
-                          supervisorSignedBySeatId: 'EXEC_ENG_WASA_MODS4',
-                          afterPhotoUrl,
-                          afterLat: Number(afterLat || selected.lat),
-                          afterLng: Number(afterLng || selected.lng),
-                          workSummary: materialsUsed
-                            ? `${workSummary} [Materials: ${materialsUsed}]`
-                            : workSummary,
-                        }),
-                      t('Completion report submitted. Ticket moved to PENDING_CITIZEN_VERIFY for Two-Key citizen sign-off.', 'সম্পন্নকরণ প্রতিবেদন দাখিল করা হয়েছে। দ্বৈত-যাচাই নাগরিক অনুমোদনের জন্য টিকিট PENDING_CITIZEN_VERIFY-তে স্থানান্তরিত।')
-                    )
-                  }
+                  onClick={handleSubmitCompletion}
                   className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] hover-lift rounded-lg inline-flex items-center justify-center gap-1.5"
                 >
                   <CheckCircle2 className="w-4 h-4" />

@@ -23,11 +23,78 @@ import {
 } from './src/server/authService.ts';
 import { DOPTOR_SEATS, GIS_JURISDICTIONS, resolveGisJurisdiction } from './src/server/organogram.ts';
 import { workflowStore } from './src/server/workflowEngine.ts';
-import type { FieldProgressStatus, UserRole } from './src/shared/types.ts';
+import {
+  analyzeImageToGrievance,
+  executiveSummary,
+  officerAssist,
+  verifyResolution,
+  type ExecutiveStats,
+} from './src/server/geminiAssist.ts';
+import type { Complaint, FieldProgressStatus, UserRole } from './src/shared/types.ts';
 
 dotenv.config();
 
 const PORT = Number(process.env.PORT ?? 3000);
+
+const CLOSED_COMPLAINT_STATUSES = new Set(['CLOSED', 'UNFOUNDED_CLEARED']);
+
+/** Short, human SLA label passed to the officer co-pilot prompt. */
+function computeSlaLabel(c: Complaint): string {
+  if (CLOSED_COMPLAINT_STATUSES.has(c.status)) return 'Completed';
+  if (c.status === 'ON_HOLD_PROCUREMENT' || c.status === 'DISASTER_SLA_SUSPENDED') return 'SLA clock paused';
+  const remMs = new Date(c.slaDeadlineAt).getTime() - Date.now();
+  if (remMs <= 0) return `Breached (~${Math.round(Math.abs(remMs) / 3_600_000)}h overdue)`;
+  const hrs = Math.floor(remMs / 3_600_000);
+  return hrs >= 48 ? `~${Math.floor(hrs / 24)}d remaining` : `~${hrs}h remaining`;
+}
+
+/** Aggregate the live grievance statistics the executive briefing summarizes. */
+function buildExecutiveStats(): ExecutiveStats {
+  const complaints = workflowStore.complaints;
+  const now = Date.now();
+  const isClosed = (c: Complaint) => CLOSED_COMPLAINT_STATUSES.has(c.status);
+  const isBreached = (c: Complaint) =>
+    !isClosed(c) &&
+    c.status !== 'ON_HOLD_PROCUREMENT' &&
+    c.status !== 'DISASTER_SLA_SUSPENDED' &&
+    new Date(c.slaDeadlineAt).getTime() < now;
+
+  const open = complaints.filter((c) => !isClosed(c));
+  const byAgency = workflowStore.departments
+    .map((d) => {
+      const deptTickets = complaints.filter((c) => c.agencyCode === d.code);
+      return {
+        code: d.code,
+        active: deptTickets.filter((c) => !isClosed(c)).length,
+        breaches: deptTickets.filter(isBreached).length,
+      };
+    })
+    .sort((a, b) => b.active - a.active);
+
+  const labelCounts = new Map<string, number>();
+  for (const c of open) {
+    const label = c.locationLabel || 'Unspecified area';
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
+  const topHotspots = [...labelCounts.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+
+  return {
+    total: complaints.length,
+    open: open.length,
+    slaBreaches: complaints.filter(isBreached).length,
+    emergencies: open.filter((c) => c.urgencyTier === 'P1_EMERGENCY').length,
+    escalated: complaints.filter(
+      (c) => c.status === 'ESCALATED_TO_CABINET' || (c.escalationLevel >= 1 && !isClosed(c)),
+    ).length,
+    pendingCitizenVerify: complaints.filter((c) => c.status === 'PENDING_CITIZEN_VERIFY').length,
+    byAgency,
+    topHotspots,
+    crisisActive: workflowStore.crisisZones.some((z) => z.isActive),
+  };
+}
 
 async function startServer() {
   const app = express();
@@ -437,6 +504,145 @@ async function startServer() {
         res.status(201).json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Intake creation failed' });
+      }
+    }
+  );
+
+  // ===========================================================================
+  // 3b. Gemini AI-Assist Features (image→grievance, officer co-pilot,
+  //     before/after verification, executive briefing). Each endpoint degrades
+  //     gracefully: when GEMINI_API_KEY is missing/rate-limited it returns a
+  //     usable fallback payload (HTTP 200), never a 500.
+  // ===========================================================================
+
+  // Feature 1 — Image-to-Grievance: verify a civic photo & auto-draft a bilingual description.
+  app.post(
+    '/api/ai/analyze-image',
+    requireRoles(['CITIZEN', 'TRIAGE_OFFICER', 'SYSTEM_ADMIN']),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { imageBase64, imageMimeType, imageUrl } = req.body ?? {};
+        if (
+          (typeof imageBase64 !== 'string' || !imageBase64) &&
+          (typeof imageUrl !== 'string' || !imageUrl)
+        ) {
+          res.status(400).json({ error: 'imageBase64 or imageUrl is required.' });
+          return;
+        }
+        const result = await analyzeImageToGrievance({
+          imageBase64: typeof imageBase64 === 'string' ? imageBase64 : undefined,
+          imageMimeType: typeof imageMimeType === 'string' ? imageMimeType : undefined,
+          imageUrl: typeof imageUrl === 'string' ? imageUrl : undefined,
+        });
+        res.json(result);
+      } catch {
+        // Never crash the citizen flow — return the graceful "unavailable" shape.
+        res.json({
+          available: false,
+          isCivicIssue: true,
+          confidence: 0,
+          descriptionEn: '',
+          descriptionBn: '',
+          suggestedCategory: '',
+          engine: 'unavailable',
+        });
+      }
+    }
+  );
+
+  // Feature 4 — Officer AI Co-pilot: 2-line summary + bilingual draft reply for a grievance.
+  app.post(
+    '/api/ai/officer-assist',
+    requireRoles(['TRIAGE_OFFICER', 'FIELD_WORKER', 'DEPT_OFFICER', 'DEPT_HEAD', 'CABINET', 'SYSTEM_ADMIN']),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { complaintId } = req.body ?? {};
+        const c = complaintId ? workflowStore.getComplaintById(String(complaintId)) : undefined;
+        if (!c) {
+          res.status(404).json({ error: 'Complaint not found for the given complaintId.' });
+          return;
+        }
+        const result = await officerAssist({
+          trackingCode: c.trackingCode,
+          titleSummary: c.titleSummary,
+          rawText: c.rawTextOriginal,
+          category: c.aiCategoryCode,
+          agencyCode: c.agencyCode,
+          urgencyTier: c.urgencyTier,
+          status: c.status,
+          locationLabel: c.locationLabel,
+          assignedSeatId: c.assignedSeatId,
+          slaLabel: computeSlaLabel(c),
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Officer co-pilot failed.' });
+      }
+    }
+  );
+
+  // Feature 5 — Before/After Resolution Verification: compare evidence photos via Gemini Vision.
+  app.post(
+    '/api/ai/verify-resolution',
+    requireRoles(['FIELD_WORKER', 'DEPT_OFFICER', 'DEPT_HEAD', 'SYSTEM_ADMIN']),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const { complaintId, beforeImageUrl, afterImageUrl } = req.body ?? {};
+        let beforeSrc = typeof beforeImageUrl === 'string' ? beforeImageUrl : undefined;
+        let afterSrc = typeof afterImageUrl === 'string' ? afterImageUrl : undefined;
+
+        let complaint: Complaint | undefined;
+        if (complaintId) {
+          complaint = workflowStore.getComplaintById(String(complaintId));
+          if (!complaint) {
+            res.status(404).json({ error: 'Complaint not found for the given complaintId.' });
+            return;
+          }
+          beforeSrc = beforeSrc || complaint.evidenceMediaUrls[0];
+          afterSrc = afterSrc || complaint.resolutionReport?.afterPhotoUrl;
+        }
+
+        const verification = await verifyResolution({
+          beforeImage: beforeSrc,
+          afterImage: afterSrc,
+          workSummary: complaint?.resolutionReport?.workSummary,
+          issueTitle: complaint?.titleSummary,
+        });
+
+        // Persist onto the resolution report so the Dept Head portal sees the same verdict.
+        if (complaint && complaint.resolutionReport) {
+          workflowStore.attachResolutionAiVerification(complaint.id, {
+            ...verification,
+            checkedAt: new Date().toISOString(),
+          });
+        }
+
+        res.json(verification);
+      } catch {
+        res.json({
+          available: false,
+          verified: false,
+          confidence: 0,
+          reasonEn: 'Automated AI verification could not complete. Please review the photos manually.',
+          reasonBn: 'স্বয়ংক্রিয় এআই যাচাই সম্পন্ন করা যায়নি। অনুগ্রহ করে ছবিগুলো ম্যানুয়ালি পর্যালোচনা করুন।',
+          engine: 'unavailable',
+        });
+      }
+    }
+  );
+
+  // Feature 6 — Executive AI Insights: cached (10 min) 3-bullet daily briefing.
+  app.get(
+    '/api/ai/executive-summary',
+    requireRoles(['DEPT_HEAD', 'CABINET', 'SYSTEM_ADMIN']),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+        const stats = buildExecutiveStats();
+        const briefing = await executiveSummary(stats, { forceRefresh });
+        res.json(briefing);
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Executive briefing failed.' });
       }
     }
   );

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Gavel, Layers, Split } from 'lucide-react';
 import { api, formatSlaCountdown, STATUS_LABELS, TIER_LABELS } from '../lib/api';
 import { useLang } from '../lib/i18n';
+import { OfficerCopilotPanel } from './OfficerCopilotPanel';
 import type { Complaint, DoptorSeat, MasterCluster, UrgencyTier } from '../shared/types';
 
 interface TriagePortalViewProps {
@@ -147,6 +148,12 @@ export const TriagePortalView: React.FC<TriagePortalViewProps> = ({
                         <span className={STATUS_LABELS[c.status].colorClass}>
                           {t(`status.${c.status}`)}
                         </span>
+                        {(c.duplicateCount ?? 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-amber-800">
+                            <Layers className="w-3 h-3" />
+                            {t('Similar', 'একই এলাকা')} {c.duplicateCount}
+                          </span>
+                        )}
                       </div>
                       <div className="text-sm font-medium text-slate-900">{c.titleSummary}</div>
                       <div className="text-xs text-slate-500 truncate max-w-lg">{c.rawTextOriginal}</div>
@@ -206,6 +213,24 @@ export const TriagePortalView: React.FC<TriagePortalViewProps> = ({
                 <h3 className="text-base font-semibold text-slate-900">{selected.titleSummary}</h3>
                 <p className="text-xs text-slate-600">{selected.rawTextOriginal}</p>
               </div>
+
+              {(selected.duplicateCount ?? 0) > 0 && (
+                <div className="flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <Layers className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    <span className="font-semibold">
+                      {t('Similar Reports', 'একই এলাকার অভিযোগ')}: {selected.duplicateCount}
+                    </span>{' '}
+                    {t(
+                      'nearby citizens reported the same issue within 500m — priority auto-boosted at ≥3.',
+                      '৫০০ মিটারের মধ্যে কাছাকাছি নাগরিকরা একই সমস্যা জানিয়েছেন — ৩টিতে পৌঁছালে অগ্রাধিকার স্বয়ংক্রিয়ভাবে বৃদ্ধি পায়।',
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {/* AI Co-pilot (Feature 4) */}
+              <OfficerCopilotPanel complaintId={selected.id} />
 
               {feedback && (
                 <div

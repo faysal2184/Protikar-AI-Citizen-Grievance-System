@@ -10,13 +10,17 @@ import type {
   DepartmentConnector,
   DoptorSeat,
   EsbOutboxEvent,
+  ExecutiveBriefing,
   FieldProgressStatus,
   GisJurisdiction,
   HoldReasonCode,
+  ImageGrievanceAnalysis,
   IntakeChannel,
   MasterCluster,
+  OfficerCopilotResult,
   PortalRoute,
   RegisteredUserSummary,
+  ResolutionVerification,
   UrgencyTier,
   UserRole,
 } from '../shared/types';
@@ -168,6 +172,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  // --- Gemini AI-assist features (graceful fallbacks server-side) ---
+  analyzeImage: (body: { imageBase64?: string; imageMimeType?: string; imageUrl?: string }) =>
+    apiJson<ImageGrievanceAnalysis>('/api/ai/analyze-image', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  officerAssist: (complaintId: string) =>
+    apiJson<OfficerCopilotResult>('/api/ai/officer-assist', {
+      method: 'POST',
+      body: JSON.stringify({ complaintId }),
+    }),
+  verifyResolution: (body: { complaintId?: string; beforeImageUrl?: string; afterImageUrl?: string }) =>
+    apiJson<ResolutionVerification>('/api/ai/verify-resolution', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  executiveSummary: (forceRefresh = false) =>
+    apiJson<ExecutiveBriefing>(`/api/ai/executive-summary${forceRefresh ? '?refresh=1' : ''}`),
   reverseGeocode: (lat: number, lng: number) =>
     apiJson<{ address: string; source: string }>(`/api/geocode/reverse?lat=${lat}&lng=${lng}`),
   searchGeocode: (q: string) =>

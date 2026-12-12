@@ -25,6 +25,13 @@ services:
       # Shared password for the seeded demo accounts.
       - key: DEMO_ACCESS_PASSWORD
         sync: false
-      # Optional Gemini fallback for AI triage.
+      # Optional Google Gemini (free tier) key — powers the AI-assist features
+      # (image→grievance, officer co-pilot, resolution verification, executive
+      # briefing) and the triage fallback. Absent/rate-limited => graceful fallback.
       - key: GEMINI_API_KEY
         sync: false
+      # Gemini model for the AI-assist features. gemini-2.5-flash (from the spec)
+      # is deprecated on the live API; its free-tier successor gemini-3.5-flash-lite
+      # is the default. Override as needed.
+      - key: GEMINI_MODEL
+        value: "gemini-3.5-flash-lite"

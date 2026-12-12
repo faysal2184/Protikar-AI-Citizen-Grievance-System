@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   FileText,
+  Layers,
   MapPin,
   Maximize2,
   Minimize2,
@@ -14,6 +15,8 @@ import {
 import { api, formatSlaCountdown, STATUS_LABELS, TIER_LABELS } from '../lib/api';
 import type { Complaint, DoptorSeat } from '../shared/types';
 import { useLang } from '../lib/i18n';
+import { AiVerificationBadge } from './AiVerificationBadge';
+import { ExecutiveBriefingCard } from './ExecutiveBriefingCard';
 
 interface DeptHeadPortalViewProps {
   complaints: Complaint[];
@@ -86,6 +89,9 @@ export const DeptHeadPortalView: React.FC<DeptHeadPortalViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* AI Executive Briefing (Feature 6) */}
+      <ExecutiveBriefingCard />
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <div className="text-xs text-slate-500">{t('Pending e-GP Hold Approvals', 'অপেক্ষমাণ ই-জিপি স্থগিতাদেশ অনুমোদন')}</div>
@@ -463,6 +469,15 @@ export const DeptHeadPortalView: React.FC<DeptHeadPortalViewProps> = ({
                     <span className={`font-sans font-semibold ${STATUS_LABELS[selectedCase.status].colorClass}`}>
                       {t(`status.${selectedCase.status}`)}
                     </span>
+                    {(selectedCase.duplicateCount ?? 0) > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-sans inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          <Layers className="w-3 h-3" />
+                          {t('Similar Reports', 'একই এলাকার অভিযোগ')}: {selectedCase.duplicateCount}
+                        </span>
+                      </>
+                    )}
                   </div>
                   <h3
                     id="escalated-case-modal-title"
@@ -689,6 +704,12 @@ export const DeptHeadPortalView: React.FC<DeptHeadPortalViewProps> = ({
                       {t('GPS Delta', 'জিপিএস পার্থক্য')} {selectedCase.resolutionReport.gpsDistanceMeters}m
                     </span>
                   </div>
+                  {selectedCase.resolutionReport.aiVerification && (
+                    <AiVerificationBadge
+                      verification={selectedCase.resolutionReport.aiVerification}
+                      showReason
+                    />
+                  )}
                   <p className="text-slate-700">{selectedCase.resolutionReport.workSummary}</p>
                   <div className="text-slate-500 font-mono">
                     {t('Submitted by', 'দাখিলকারী')} {selectedCase.resolutionReport.submittedBySeatId} · {t('Signed by', 'স্বাক্ষরকারী')}{' '}
