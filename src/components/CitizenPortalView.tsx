@@ -976,13 +976,13 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
             className="w-full text-sm border border-slate-300 rounded-lg p-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#006A4E]"
           />
 
-          {/* AI Check — pre-submit routing preview */}
-          <div className="mt-2 space-y-2.5">
+          {/* AI Check — compact secondary action aligned under the description */}
+          <div className="flex justify-end mt-2">
             <button
               type="button"
               disabled={previewLoading || !rawText.trim()}
               onClick={() => handleAiCheck()}
-              className="w-full py-2 px-4 text-sm font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] hover-lift disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors flex items-center justify-center gap-2"
+              className="w-auto inline-flex items-center gap-1.5 px-4 py-1.5 text-sm font-medium text-white bg-[#006A4E] hover:bg-[#00523C] hover-lift disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors"
             >
               {previewLoading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -991,8 +991,8 @@ export const CitizenPortalView: React.FC<CitizenPortalViewProps> = ({
               )}
               {previewLoading ? t('Checking...','যাচাই করা হচ্ছে...') : t('AI Check','AI চেক করুন')}
             </button>
-            {renderAiCheckCard()}
           </div>
+          {previewResult && <div className="mt-2.5">{renderAiCheckCard()}</div>}
         </div>
 
         {/* Photo Evidence Attachment */}
