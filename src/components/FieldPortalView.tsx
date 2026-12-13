@@ -3,23 +3,19 @@ import {
   AlertOctagon,
   Camera,
   CheckCircle2,
-  Loader2,
+  ImageIcon,
   MapPin,
   Navigation,
-  Sparkles,
   Truck,
   Wrench,
 } from 'lucide-react';
 import { api, formatSlaCountdown, STATUS_LABELS, TIER_LABELS } from '../lib/api';
 import { useLang } from '../lib/i18n';
-import { AiVerificationBadge } from './AiVerificationBadge';
-import { AiPhotoVerificationCard } from './AiPhotoVerificationCard';
 import { OfficerCopilotPanel } from './OfficerCopilotPanel';
 import type {
   AuthUser,
   Complaint,
   FieldProgressStatus,
-  ResolutionVerification,
   UrgencyTier,
 } from '../shared/types';
 
@@ -72,45 +68,14 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Feature 5 — before/after AI verification state.
-  const [aiVerifyBusy, setAiVerifyBusy] = useState(false);
-  const [aiVerifyResult, setAiVerifyResult] = useState<ResolutionVerification | null>(null);
-
   const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
     const reader = new FileReader();
     reader.onload = () => {
       setAfterPhotoUrl(String(reader.result || afterPhotoUrl));
-      setAiVerifyResult(null); // after photo changed — stale verdict no longer applies
     };
     reader.readAsDataURL(f);
-  };
-
-  const handleAiVerify = async () => {
-    if (!selected) return;
-    setAiVerifyBusy(true);
-    setAiVerifyResult(null);
-    try {
-      // The "before" photo is read server-side from the complaint in memory;
-      // only the (possibly newly uploaded) "after" photo is sent over the wire.
-      const r = await api.verifyResolution({
-        complaintId: selected.id,
-        afterImageUrl: afterPhotoUrl,
-      });
-      setAiVerifyResult(r);
-    } catch {
-      setAiVerifyResult({
-        available: false,
-        verified: false,
-        confidence: 0,
-        reasonEn: 'Automated verification could not complete. Please review manually.',
-        reasonBn: 'স্বয়ংক্রিয় যাচাই সম্পন্ন করা যায়নি। অনুগ্রহ করে ম্যানুয়ালি পর্যালোচনা করুন।',
-        engine: 'unavailable',
-      });
-    } finally {
-      setAiVerifyBusy(false);
-    }
   };
 
   const handleSubmitCompletion = async () => {
@@ -125,10 +90,11 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
         afterLng: Number(afterLng || selected.lng),
         workSummary: materialsUsed ? `${workSummary} [Materials: ${materialsUsed}]` : workSummary,
       });
-      // Feature 5: run & persist the AI before/after verdict so the Dept Head sees it too.
+      // Feature 5: run & persist the AI before/after verdict in the background so the
+      // supervising Department Officer / Dept Head sees the verification badge on their
+      // portal. The field worker's own view intentionally shows no AI verification UI.
       try {
-        const v = await api.verifyResolution({ complaintId: selected.id });
-        setAiVerifyResult(v);
+        await api.verifyResolution({ complaintId: selected.id });
       } catch {
         /* non-fatal — resolution is already submitted */
       }
@@ -251,7 +217,6 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
                     setAfterLng(c.lng.toFixed(5));
                     setGpsCheckedIn(false);
                     setFeedback(null);
-                    setAiVerifyResult(null);
                   }}
                   className={`w-full text-left px-4 py-3.5 transition-colors flex flex-wrap items-start justify-between gap-3 ${
                     isSelected ? 'bg-[#F7FAF8]' : 'hover:bg-slate-50'
@@ -323,14 +288,34 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
               {/* AI Co-pilot (Feature 4) */}
               <OfficerCopilotPanel complaintId={selected.id} />
 
-              {/* AI Photo Verification — citizen's reported photo + authenticity verdict */}
-              <AiPhotoVerificationCard
-                complaintId={selected.id}
-                photoUrls={selected.evidenceMediaUrls}
-                verification={selected.imageVerification}
-                showThumbnails
-                onRefresh={onRefresh}
-              />
+              {/* Citizen's uploaded issue photo — a simple preview only. Photo authenticity
+                  checks are handled by the Triage / Department Officers, not field workers. */}
+              <div
+                className="rounded-lg border p-3 space-y-2"
+                style={{ borderColor: '#D5E8E0', backgroundColor: '#F7FAF8' }}
+              >
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#006A4E]" />
+                  {t('Citizen Issue Photo', 'নাগরিকের সংযুক্ত ছবি')}
+                </span>
+                {selected.evidenceMediaUrls.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {selected.evidenceMediaUrls.map((url, idx) => (
+                      <img
+                        key={idx}
+                        src={url}
+                        alt={t(`Citizen issue photo ${idx + 1}`, `নাগরিকের সংযুক্ত ছবি ${idx + 1}`)}
+                        referrerPolicy="no-referrer"
+                        className="w-20 h-16 object-cover rounded border border-slate-200"
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    {t('No photo attached to this grievance.', 'এই অভিযোগে কোনো ছবি সংযুক্ত নেই।')}
+                  </p>
+                )}
+              </div>
 
               {feedback && (
                 <div
@@ -411,46 +396,6 @@ export const FieldPortalView: React.FC<FieldPortalViewProps> = ({
                       <input type="file" accept="image/*" onChange={handlePhotoSelect} className="hidden" />
                     </label>
                   </div>
-                </div>
-
-                {/* AI Before/After Verification (Feature 5) */}
-                <div className="rounded-lg border border-[#D5E8E0] bg-[#F7FAF8] p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-800">
-                      {t('AI Before/After Verification', 'এআই পূর্ব/পরবর্তী যাচাই')}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={aiVerifyBusy}
-                      onClick={handleAiVerify}
-                      className="px-2.5 py-1 text-[11px] font-semibold text-white bg-[#006A4E] hover:bg-[#00523C] disabled:opacity-50 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
-                    >
-                      {aiVerifyBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5" />
-                      )}
-                      {t('Verify with AI', 'এআই দিয়ে যাচাই করুন')}
-                    </button>
-                  </div>
-                  {aiVerifyBusy && <AiVerificationBadge loading />}
-                  {!aiVerifyBusy && aiVerifyResult && (
-                    <AiVerificationBadge
-                      verification={{ ...aiVerifyResult, checkedAt: new Date().toISOString() }}
-                      showReason
-                    />
-                  )}
-                  {!aiVerifyBusy && !aiVerifyResult && selected.resolutionReport?.aiVerification && (
-                    <AiVerificationBadge verification={selected.resolutionReport.aiVerification} showReason />
-                  )}
-                  {!aiVerifyBusy && !aiVerifyResult && !selected.resolutionReport?.aiVerification && (
-                    <p className="text-[11px] text-slate-500">
-                      {t(
-                        'Compare the citizen’s before photo with your after photo. Verification also runs automatically on submit.',
-                        'নাগরিকের পূর্ববর্তী ছবি ও আপনার পরবর্তী ছবি তুলনা করুন। জমা দেওয়ার সময়ও স্বয়ংক্রিয়ভাবে যাচাই চলে।',
-                      )}
-                    </p>
-                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
