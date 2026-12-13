@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { KeyRound, LogIn, MapPin, ShieldCheck, Smartphone } from 'lucide-react';
-import { api, type JurisdictionDemoAccount } from '../lib/api';
+import { KeyRound, LogIn, ShieldCheck, Smartphone } from 'lucide-react';
+import { api } from '../lib/api';
 import { useLang } from '../lib/i18n';
 import type { AuthUser, PortalRoute, UserRole } from '../shared/types';
 
@@ -12,6 +12,8 @@ export interface DemoRoleItem {
   roleTitle: string;
   personName: string;
   department?: string;
+  /** Clean department + zone scope tag, e.g. "LGD • DNCC Zone-4 (Mirpur)". */
+  jurisdictionTag?: string;
   targetRoute: PortalRoute;
 }
 
@@ -42,6 +44,7 @@ export const DEMO_ROLES: DemoRoleItem[] = [
     roleTitle: 'Field Worker',
     personName: 'Kamrul Hasan',
     department: 'LGD',
+    jurisdictionTag: 'LGD • DNCC Zone-4 (Mirpur)',
     targetRoute: '/portal/field',
   },
   {
@@ -52,6 +55,7 @@ export const DEMO_ROLES: DemoRoleItem[] = [
     roleTitle: 'Department Officer',
     personName: 'Farhana Yasmin',
     department: 'LGD',
+    jurisdictionTag: 'LGD • DNCC Zone-4 (Mirpur)',
     targetRoute: '/portal/officer',
   },
   {
@@ -62,6 +66,7 @@ export const DEMO_ROLES: DemoRoleItem[] = [
     roleTitle: 'Department Head',
     personName: 'Engr. Mahmudul Haque',
     department: 'LGD',
+    jurisdictionTag: 'LGD • All Dhaka (DNCC + DSCC)',
     targetRoute: '/portal/dept-head',
   },
   {
@@ -134,30 +139,9 @@ export const RoleAccessView: React.FC<RoleAccessViewProps> = ({
   const [recNotice, setRecNotice] = useState<string | null>(null);
   const [recBusy, setRecBusy] = useState(false);
 
-  const [dualAccounts, setDualAccounts] = useState<JurisdictionDemoAccount[]>([]);
-
   useEffect(() => {
     if (prefillUserId) setUserId(prefillUserId);
   }, [prefillUserId]);
-
-  useEffect(() => {
-    let active = true;
-    api
-      .authMe()
-      .then((r) => {
-        if (active) setDualAccounts(r.jurisdictionDemoAccounts ?? []);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const fillLogin = (uid: string) => {
-    setUserId(uid);
-    setPassword('Demo@2026');
-    setErrorMsg(null);
-  };
 
   const handleCredentialLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -333,41 +317,6 @@ export const RoleAccessView: React.FC<RoleAccessViewProps> = ({
                   ? t('Verifying Credentials...', 'তথ্য যাচাই করা হচ্ছে...')
                   : t('Sign In & Open Portal', 'সাইন ইন করে পোর্টাল খুলুন')}
               </button>
-
-              {dualAccounts.length > 0 && (
-                <div className="mt-2 rounded-xl border border-[#D5E8E0] bg-[#F7FAF8] p-3">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#006A4E] uppercase tracking-wide mb-1">
-                    <MapPin className="w-3.5 h-3.5" />
-                    {t('Strict Dual-Isolation Demo Logins', 'কঠোর দ্বৈত-পৃথকীকরণ ডেমো লগইন')}
-                  </div>
-                  <p className="text-[11px] text-slate-500 mb-2">
-                    {t(
-                      'Each officer sees ONLY their Department + Zone. Click to fill, then Sign In (password Demo@2026).',
-                      'প্রতিটি কর্মকর্তা শুধু তাদের দপ্তর + এলাকা দেখেন। ফিল করতে ক্লিক করুন, তারপর সাইন ইন (পাসওয়ার্ড Demo@2026)।',
-                    )}
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    {dualAccounts.map((a) => (
-                      <button
-                        key={a.userId}
-                        type="button"
-                        onClick={() => fillLogin(a.userId)}
-                        className="text-left rounded-lg border border-[#D5E8E0] bg-white hover:border-[#006A4E] hover:bg-[#006A4E]/5 px-2.5 py-1.5 transition-colors"
-                      >
-                        <div className="text-[11px] font-semibold text-slate-800 truncate">
-                          {a.departmentBadge || a.department}
-                        </div>
-                        <div className="text-[10px] text-slate-500 truncate">
-                          {a.role === 'FIELD_WORKER' ? t('Field Agent', 'ফিল্ড এজেন্ট') : t('Officer', 'কর্মকর্তা')}
-                          {' · '}
-                          {a.cityCorporation} · {a.zone}
-                        </div>
-                        <div className="text-[10px] font-mono text-[#006A4E] truncate">{a.userId}</div>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </form>
           ) : (
             <form onSubmit={handleRecoverSubmit} className="space-y-3 bg-[#F7FAF8] border border-[#D5E8E0] rounded-xl p-4">
@@ -481,15 +430,12 @@ export const RoleAccessView: React.FC<RoleAccessViewProps> = ({
                     <div className="text-xs font-semibold text-slate-900">
                       {t(role.roleTitle, ROLE_TITLE_BN[role.role] ?? role.roleTitle)}
                     </div>
-                    <div className="text-xs text-slate-500 mt-0.5 truncate">
-                      <span>{role.personName}</span>
-                      {role.department && (
-                        <>
-                          <span aria-hidden="true" className="mx-1.5">·</span>
-                          <span className="text-[#006A4E] font-medium">{role.department}</span>
-                        </>
-                      )}
-                    </div>
+                    <div className="text-xs text-slate-500 mt-0.5 truncate">{role.personName}</div>
+                    {(role.jurisdictionTag || role.department) && (
+                      <div className="text-[11px] text-[#006A4E] font-medium mt-0.5 truncate">
+                        {role.jurisdictionTag ?? role.department}
+                      </div>
+                    )}
                     <div className="text-[11px] font-mono text-slate-400 mt-0.5">
                       {role.userId} · {role.targetRoute}
                     </div>
