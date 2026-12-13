@@ -141,6 +141,34 @@ class GrievanceWorkflowStore {
       this.citizens.set(c.citizenUctHash, { ...c });
     }
     this.seedInitialNationalData();
+    this.backfillJurisdiction();
+  }
+
+  /** Tag any complaint missing (cityCorporation, zone, ward) from its GPS. */
+  private backfillJurisdiction(): void {
+    for (const c of this.complaints) {
+      if (!c.cityCorporation) {
+        const gis = resolveGisJurisdiction(c.lat, c.lng);
+        c.cityCorporation = gis.cityCorporation;
+        c.zone = gis.zone;
+        c.ward = gis.ward;
+      }
+    }
+  }
+
+  /**
+   * Merge persisted complaint snapshots (loaded from PostgreSQL on boot) into the
+   * in-memory set so grievances survive restarts/redeploys. DB rows win on id
+   * collisions; demo seed complaints not present in the DB are kept. Idempotent.
+   */
+  public hydrateComplaints(persisted: Complaint[]): void {
+    if (!persisted.length) return;
+    const byId = new Map<string, Complaint>();
+    for (const c of persisted) byId.set(c.id, c);
+    for (const c of this.complaints) if (!byId.has(c.id)) byId.set(c.id, c);
+    this.complaints = Array.from(byId.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
   }
 
   private nextTrackingCode(prefix = 'DHK'): string {
@@ -570,8 +598,14 @@ class GrievanceWorkflowStore {
         locationLabel: params.locationLabel || params.triage.extractedLocation || gis.nameEn,
         adminGeoCode: gis.bbsGeoCode,
         utilityPolygonCode: gis.jurisdictionCode,
+        cityCorporation: gis.cityCorporation,
+        zone: gis.zone,
+        ward: gis.ward,
         h3HexIndex: cluster.h3HexIndex,
         assignedSeatId: finalSeat.doptorSeatId,
+        assignedTriageOfficerId: null,
+        assignedDeptOfficerId: null,
+        assignedFieldAgentId: null,
         assignedOfficeId: finalSeat.doptorOfficeId,
         assignedRoleLevel: finalSeat.roleLevel,
         vacantFallbackNote: fallbackNote,

@@ -34,6 +34,10 @@ export interface AuthUser {
   landingRoute: PortalRoute;
   isVerified?: boolean;
   accountStatus?: AccountStatus;
+  /** Dhaka jurisdiction this officer/field agent is scoped to (strict isolation). */
+  cityCorporation?: CityCorporation | null;
+  zone?: string | null;
+  ward?: string | null;
 }
 
 export interface RegisteredUserSummary {
@@ -148,6 +152,9 @@ export interface AiRoutingConfig {
   crisisSurgeMultiplier: number;
 }
 
+/** Dhaka city corporation (or non-Dhaka fallback) a grievance is routed to. */
+export type CityCorporation = 'DNCC' | 'DSCC' | 'OTHER';
+
 export interface GisJurisdiction {
   jurisdictionCode: string;
   jurisdictionType: 'BBS_ADMIN' | 'CITY_CORP_WARD' | 'WASA_MODS' | 'POWER_FEEDER' | 'ROAD_AUTHORITY';
@@ -155,6 +162,10 @@ export interface GisJurisdiction {
   nameBn: string;
   bbsGeoCode: string;
   primarySeatId: string;
+  /** Strict Dhaka routing identity. */
+  cityCorporation: CityCorporation;
+  zone: string;
+  ward: string;
   centerLat: number;
   centerLng: number;
   radiusMeters: number;
@@ -278,9 +289,19 @@ export interface Complaint {
   adminGeoCode: string;
   utilityPolygonCode: string;
   h3HexIndex: string;
+  /** Dhaka city corporation this grievance was routed to (strict DNCC/DSCC isolation). */
+  cityCorporation?: CityCorporation | null;
+  /** Administrative zone, e.g. "Zone-4 (Mirpur)". */
+  zone?: string | null;
+  /** Ward, e.g. "Ward-14". */
+  ward?: string | null;
   assignedSeatId: string;
   assignedOfficeId: string;
   assignedRoleLevel: DoptorRoleLevel;
+  /** Explicit user-level assignment (jurisdiction-scoped routing). */
+  assignedTriageOfficerId?: string | null;
+  assignedDeptOfficerId?: string | null;
+  assignedFieldAgentId?: string | null;
   vacantFallbackNote: string | null;
   transferCount: number;
   isArbitrationLocked: boolean;

@@ -1,9 +1,11 @@
 import dotenv from 'dotenv';
-import express from 'express';
+import express, { type Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { runMultimodalAiTriage } from './src/server/aiTriageService.ts';
 import {
+  ACCOUNT_REGISTRY,
   authenticateByCredentials,
   authenticateDemoRole,
   clearSessionCookie,
@@ -18,11 +20,20 @@ import {
   SEEDED_ACCOUNTS,
   setSessionCookie,
   signJwt,
+  verifyJwt,
   verifyOfficialAccount,
   type AuthenticatedRequest,
 } from './src/server/authService.ts';
 import { DOPTOR_SEATS, GIS_JURISDICTIONS, resolveGisJurisdiction } from './src/server/organogram.ts';
 import { workflowStore } from './src/server/workflowEngine.ts';
+import {
+  ensureCatalog,
+  hydrateComplaints,
+  persistComplaints,
+  updateComplaint,
+  isDbEnabled,
+} from './src/server/grievanceRepo.ts';
+import { isComplaintVisibleTo, isEventRecipient, type RealtimeEvent } from './src/server/jurisdiction.ts';
 import {
   analyzeImageToGrievance,
   executiveSummary,
@@ -31,7 +42,7 @@ import {
   verifyResolution,
   type ExecutiveStats,
 } from './src/server/geminiAssist.ts';
-import type { Complaint, FieldProgressStatus, UserRole } from './src/shared/types.ts';
+import type { AuthUser, Complaint, FieldProgressStatus, UserRole } from './src/shared/types.ts';
 
 const MEDIA_PREFIXES = ['/src/assets/', 'https://', 'data:image/'];
 function isAnalyzablePhoto(url: unknown): url is string {
@@ -121,10 +132,86 @@ function buildExecutiveStats(): ExecutiveStats {
   };
 }
 
+// =============================================================================
+// Real-time hub — Server-Sent Events (SSE). Render-compatible (plain HTTP,
+// no sockets). Each connected portal is scoped by role + Dhaka jurisdiction so
+// events reach only the officers/citizens who should receive them.
+// =============================================================================
+interface SseClient {
+  id: string;
+  user: AuthUser;
+  res: Response;
+}
+const sseClients = new Map<string, SseClient>();
+
+function sseWrite(client: SseClient, event: string, data: unknown): void {
+  try {
+    client.res.write(`event: ${event}\n`);
+    client.res.write(`data: ${JSON.stringify(data)}\n\n`);
+  } catch {
+    sseClients.delete(client.id);
+  }
+}
+
+/** Push a grievance lifecycle event to every eligible connected client. */
+function broadcastGrievanceEvent(event: RealtimeEvent, complaint: Complaint): void {
+  const base = {
+    event,
+    complaintId: complaint.id,
+    trackingCode: complaint.trackingCode,
+    titleSummary: complaint.titleSummary,
+    cityCorporation: complaint.cityCorporation ?? null,
+    zone: complaint.zone ?? null,
+    ward: complaint.ward ?? null,
+    locationLabel: complaint.locationLabel,
+    urgencyTier: complaint.urgencyTier,
+    status: complaint.status,
+    at: new Date().toISOString(),
+  };
+  for (const client of sseClients.values()) {
+    if (isEventRecipient(event, client.user, complaint)) {
+      sseWrite(client, event, base);
+    }
+  }
+}
+
+/** Best-effort persist + broadcast for the complaint with this id after a mutation. */
+function emitComplaintChange(id: string, event: RealtimeEvent): void {
+  const c = workflowStore.complaints.find((x) => x.id === id);
+  if (!c) return;
+  void updateComplaint(c);
+  broadcastGrievanceEvent(event, c);
+}
+
+/** Map a field seat to the demo field agent's userId so 'assigned' targets them. */
+function fieldAgentUserIdForSeat(seatId: string | undefined | null): string | null {
+  if (!seatId) return null;
+  const acc = ACCOUNT_REGISTRY.find((a) => a.role === 'FIELD_WORKER' && a.doptorSeatId === seatId);
+  return acc?.userId ?? null;
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
+
+  // --- Database: upsert catalog, seed demo users & hydrate persisted complaints ---
+  if (isDbEnabled()) {
+    try {
+      await ensureCatalog();
+      const persisted = await hydrateComplaints();
+      workflowStore.hydrateComplaints(persisted);
+      // Persist the seeded/in-memory demo complaints so a fresh DB is populated.
+      void persistComplaints(workflowStore.complaints);
+      console.log(
+        `[db] PostgreSQL connected. Hydrated ${persisted.length} persisted grievance(s) into the workflow store.`,
+      );
+    } catch (err) {
+      console.warn('[db] boot persistence init failed (continuing in-memory):', (err as Error)?.message ?? err);
+    }
+  } else {
+    console.log('[db] No DATABASE_URL set — running with in-memory store (no persistence).');
+  }
 
   // Background SLA Escalation Worker (checks every 60s)
   setInterval(() => {
@@ -292,8 +379,10 @@ async function startServer() {
 
   app.get('/api/bootstrap', requireAuth, (req: AuthenticatedRequest, res) => {
     const user = req.authUser!;
-    // Mask whistleblower identity from field/officer roles and other citizens
-    const complaints = workflowStore.complaints.map((c) => {
+    // Strict Dhaka (DNCC/DSCC) jurisdiction isolation + whistleblower masking.
+    const complaints = workflowStore.complaints
+      .filter((c) => isComplaintVisibleTo(user, c))
+      .map((c) => {
       const shouldMask =
         c.isAnonymous &&
         (['FIELD_WORKER', 'DEPT_OFFICER'].includes(user.role) ||
@@ -322,6 +411,57 @@ async function startServer() {
       auditIntegrity: workflowStore.verifyAuditChain(),
       esbOutbox: workflowStore.esbOutbox,
       registeredUsers: user.role === 'SYSTEM_ADMIN' ? listRegisteredUsersForAdmin() : [],
+    });
+  });
+
+  // ===========================================================================
+  // 2a. Real-time stream (Server-Sent Events) — scoped by role + jurisdiction.
+  // ===========================================================================
+  app.get('/api/events/stream', (req: AuthenticatedRequest, res) => {
+    // EventSource cannot send an Authorization header, so authenticate via the
+    // session cookie, a Bearer header, or a short-lived ?token= query fallback.
+    let user = extractAuthUser(req);
+    if (!user) {
+      const qToken = typeof req.query.token === 'string' ? req.query.token : '';
+      if (qToken) user = verifyJwt(qToken);
+    }
+    if (!user) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    res.set({
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders?.();
+
+    const id = crypto.randomUUID();
+    const client: SseClient = { id, user, res };
+    sseClients.set(id, client);
+
+    // Initial hello + live counters so the client can confirm the connection.
+    sseWrite(client, 'connected', {
+      ok: true,
+      userId: user.userId ?? null,
+      role: user.role,
+      cityCorporation: user.cityCorporation ?? null,
+      at: new Date().toISOString(),
+    });
+
+    // Heartbeat keeps proxies (Render) from closing an idle stream.
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`: ping ${Date.now()}\n\n`);
+      } catch {
+        clearInterval(heartbeat);
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      sseClients.delete(id);
     });
   });
 
@@ -530,7 +670,10 @@ async function startServer() {
         // receiving officer/ministry sees a verdict without the citizen waiting.
         for (const created of result.createdTickets) {
           scheduleImageVerification(created);
+          broadcastGrievanceEvent('grievance:created', created);
         }
+        // Persist the new grievance lifecycle to PostgreSQL (best-effort).
+        void persistComplaints(result.createdTickets);
         res.status(201).json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Intake creation failed' });
@@ -753,6 +896,7 @@ async function startServer() {
           splitSecondSeatId,
           splitSecondTitle,
         });
+        emitComplaintChange(req.params.id, 'grievance:updated');
         res.json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Triage routing failed' });
@@ -790,11 +934,18 @@ async function startServer() {
     (req: AuthenticatedRequest, res) => {
       try {
         const { fieldSeatId } = req.body ?? {};
+        const resolvedFieldSeat = fieldSeatId ?? 'FIELD_WASA_MIRPUR';
         const updated = workflowStore.assignToFieldWorker({
           complaintId: req.params.id,
           actor: req.authUser!,
-          fieldSeatId: fieldSeatId ?? 'FIELD_WASA_MIRPUR',
+          fieldSeatId: resolvedFieldSeat,
         });
+        const target = workflowStore.complaints.find((x) => x.id === req.params.id);
+        if (target) {
+          target.assignedFieldAgentId = fieldAgentUserIdForSeat(resolvedFieldSeat);
+          void updateComplaint(target);
+          broadcastGrievanceEvent('grievance:assigned', target);
+        }
         res.json(updated);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Assignment failed' });
@@ -808,6 +959,7 @@ async function startServer() {
     (req: AuthenticatedRequest, res) => {
       try {
         const updated = workflowStore.startWork(req.params.id, req.authUser!);
+        emitComplaintChange(req.params.id, 'grievance:updated');
         res.json(updated);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to start work' });
@@ -832,6 +984,7 @@ async function startServer() {
           fieldStatus,
           note: note ? String(note) : undefined,
         });
+        emitComplaintChange(req.params.id, 'grievance:updated');
         res.json(updated);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Status update failed' });
@@ -882,6 +1035,7 @@ async function startServer() {
           afterLng: Number(afterLng),
           workSummary,
         });
+        emitComplaintChange(req.params.id, 'grievance:updated');
         res.json(updated);
       } catch (err) {
         res.status(422).json({ error: err instanceof Error ? err.message : 'Resolution rejected' });
@@ -906,6 +1060,7 @@ async function startServer() {
           rejectionReason,
           rejectionPhotoUrl,
         });
+        emitComplaintChange(req.params.id, 'grievance:updated');
         res.json(updated);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Verification failed' });

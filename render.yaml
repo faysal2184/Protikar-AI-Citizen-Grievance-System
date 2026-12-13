@@ -11,6 +11,12 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Neon PostgreSQL connection string (pooled). When set, grievances are
+      # persisted and survive restarts; absent => in-memory store (graceful).
+      # After first deploy, run `npm run db:push` then `npm run db:seed` once
+      # (locally with this URL, or via a Render one-off shell).
+      - key: DATABASE_URL
+        sync: false
       # Placeholder: set to your JanataVoice-BD triage endpoint, e.g.
       # https://<workspace>--<app>.modal.run/triage (leave blank to fall back
       # to Gemini / rule-based triage).

@@ -1,46 +1,104 @@
 /**
- * Prisma Seed Specification (prisma/seed.ts)
- * Pre-seeds:
- *  - All 7 RBAC personas with scrypt-hashed Demo@2026 credentials, phone, and NID hashes
- *  - 6+ Bangladesh Government Departments (LGD, DHAKA_WASA, DPDC/DESCO, BRTA, 999/Police, Health)
- *  - Sample complaints across ROUTED, IN_PROGRESS, PENDING_CITIZEN_VERIFY,
- *    ON_HOLD_PROCUREMENT, ARBITRATION_LOCKED, ESCALATED_TO_CABINET, and CLOSED states
- *  - Valid SHA-256 hash-chained audit ledger
+ * Executable Prisma seed (`npm run db:seed`, needs DATABASE_URL).
+ *
+ * Seeds:
+ *  - Department catalog + DoptorSeat catalog (derived from the in-code organogram)
+ *  - All RBAC demo accounts incl. the Dhaka DNCC & DSCC jurisdiction officers,
+ *    carrying cityCorporation / zone / ward for strict-isolation testing.
+ *
+ * Sample grievances are persisted automatically on the first server boot that
+ * has a DATABASE_URL (the in-memory seed set is written through to Postgres),
+ * so they are not duplicated here.
  */
-import crypto from 'node:crypto';
+import { PrismaClient } from '@prisma/client';
+import { DOPTOR_SEATS } from '../src/server/organogram.ts';
+import { ACCOUNT_REGISTRY } from '../src/server/authService.ts';
 
-export const SEEDED_DEPARTMENTS = [
-  { code: 'LGD', name: 'Local Government Division (DNCC / DSCC / LGED)', ministry: 'Ministry of LGRD & Cooperatives', esbTier: 1 },
-  { code: 'DHAKA_WASA', name: 'Dhaka Water Supply & Sewerage Authority (WASA)', ministry: 'Ministry of LGRD & Cooperatives', esbTier: 1 },
-  { code: 'DPDC', name: 'Power Division (DPDC / DESCO)', ministry: 'Ministry of Power, Energy & Mineral Resources', esbTier: 1 },
-  { code: 'BRTA', name: 'Bangladesh Road Transport Authority (BRTA)', ministry: 'Ministry of Road Transport & Bridges', esbTier: 2 },
-  { code: 'POLICE_999', name: 'National Emergency 999 / Bangladesh Police', ministry: 'Ministry of Home Affairs', esbTier: 1 },
-  { code: 'HEALTH', name: 'Directorate General of Health Services (DGHS)', ministry: 'Ministry of Health & Family Welfare', esbTier: 2 },
-];
+const prisma = new PrismaClient();
 
-export const SEEDED_DEMO_USERS = [
-  { userId: 'CIT-2026-00001', ekid: 'ekid-nusrat-01', role: 'CITIZEN', fullName: 'Nusrat Jahan Mim', phone: '+8801711000001', department: null, seatId: null, landingRoute: '/portal/citizen', isVerified: true },
-  { userId: 'TRG-2026-00002', ekid: 'ekid-tariqul-02', role: 'TRIAGE_OFFICER', fullName: 'Tariqul Islam', phone: '+8801711000002', department: 'GRS_TRIAGE', seatId: 'TRIAGE_OFF_GRS', landingRoute: '/portal/triage', isVerified: true },
-  { userId: 'FLD-2026-00003', ekid: 'ekid-kamrul-03', role: 'FIELD_WORKER', fullName: 'Kamrul Hasan', phone: '+8801711000003', department: 'LGD', seatId: 'FIELD_WASA_MIRPUR', landingRoute: '/portal/field', isVerified: true },
-  { userId: 'GRO-2026-00004', ekid: 'ekid-farhana-04', role: 'DEPT_OFFICER', fullName: 'Farhana Yasmin', phone: '+8801711000004', department: 'LGD', seatId: 'EXEC_ENG_WASA_MODS4', landingRoute: '/portal/officer', isVerified: true },
-  { userId: 'DHD-2026-00005', ekid: 'ekid-mahmudul-05', role: 'DEPT_HEAD', fullName: 'Engr. Mahmudul Haque', phone: '+8801711000005', department: 'LGD', seatId: 'DEPT_HEAD_LGD', landingRoute: '/portal/dept-head', isVerified: true },
-  { userId: 'CAB-2026-00006', ekid: 'ekid-shahriar-06', role: 'CABINET', fullName: 'Dr. Shahriar Kabir', phone: '+8801711000006', department: 'CABINET_DIV', seatId: 'HIGH_AUTH_CABINET', landingRoute: '/portal/cabinet', isVerified: true },
-  { userId: 'ADM-2026-00007', ekid: 'ekid-faysal-07', role: 'SYSTEM_ADMIN', fullName: 'Faysal Mahmud (Admin)', phone: '+8801711000007', department: 'ICT_DIV', seatId: 'SYS_ADMIN_CENTRAL', landingRoute: '/portal/admin', isVerified: true },
-];
+async function main() {
+  const seats = Object.values(DOPTOR_SEATS);
+  const validSeatIds = new Set(seats.map((s) => s.doptorSeatId));
 
-export function hashDemoPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  // 1. Departments (one per distinct directorate code).
+  const deptCodes = new Map<string, string>();
+  for (const s of seats) deptCodes.set(s.directorateCode, s.ministryCode);
+  for (const [code, ministry] of deptCodes) {
+    await prisma.department.upsert({
+      where: { code },
+      update: {},
+      create: { code, name: code, ministry: ministry || code },
+    });
+  }
+  console.log(`[seed] departments: ${deptCodes.size}`);
+
+  // 2. Seats.
+  for (const s of seats) {
+    await prisma.doptorSeat.upsert({
+      where: { doptorSeatId: s.doptorSeatId },
+      update: { isVacant: s.isVacant, incumbentOfficerName: s.incumbentOfficerName },
+      create: {
+        doptorSeatId: s.doptorSeatId,
+        doptorOfficeId: s.doptorOfficeId,
+        departmentCode: s.directorateCode,
+        designationTitleEn: s.designationTitleEn,
+        designationTitleBn: s.designationTitleBn,
+        roleLevel: s.roleLevel,
+        adminGeoCode: s.adminGeoCode,
+        incumbentOfficerName: s.incumbentOfficerName,
+        isVacant: s.isVacant,
+        additionalChargeSeatId: s.additionalChargeSeatId,
+        immediateSupervisorSeatId: s.immediateSupervisorSeatId,
+      },
+    });
+  }
+  console.log(`[seed] seats: ${seats.length}`);
+
+  // 3. Accounts (incl. Dhaka DNCC/DSCC jurisdiction officers).
+  for (const a of ACCOUNT_REGISTRY) {
+    // Guard FK: only attach a seat the catalog actually contains.
+    const seatId = a.doptorSeatId && validSeatIds.has(a.doptorSeatId) ? a.doptorSeatId : null;
+    await prisma.user.upsert({
+      where: { userId: a.userId },
+      update: {
+        fullName: a.displayName,
+        role: a.role,
+        doptorSeatId: seatId,
+        isVerified: a.isVerified,
+        cityCorporation: a.cityCorporation ?? null,
+        zone: a.zone ?? null,
+        ward: a.ward ?? null,
+      },
+      create: {
+        userId: a.userId,
+        ekidHash: a.ekid,
+        fullName: a.displayName,
+        phone: a.phone,
+        email: a.email,
+        nidHash: a.nidHash,
+        role: a.role,
+        departmentCode: a.department,
+        doptorSeatId: seatId,
+        employeeId: a.employeeId,
+        isVerified: a.isVerified,
+        accountStatus: a.accountStatus,
+        citizenUctHash: a.citizenUctHash,
+        passwordHash: a.passwordHash,
+        cityCorporation: a.cityCorporation ?? null,
+        zone: a.zone ?? null,
+        ward: a.ward ?? null,
+      },
+    });
+  }
+  console.log(`[seed] accounts: ${ACCOUNT_REGISTRY.length}`);
+  console.log('[seed] done.');
 }
 
-export function hashNidPorichoy(nidNumber: string): string {
-  return crypto.createHash('sha256').update(`porichoy-bd:${nidNumber}`).digest('hex');
-}
-
-export function computeAuditSha256(previousHash: string, payload: Record<string, unknown>): string {
-  return crypto
-    .createHash('sha256')
-    .update(JSON.stringify({ previousHash, ...payload }))
-    .digest('hex');
-}
+main()
+  .catch((err) => {
+    console.error('[seed] failed:', err);
+    process.exit(1);
+  })
+  .finally(() => {
+    void prisma.$disconnect();
+  });

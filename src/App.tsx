@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, CheckCircle2, FilePlus2, LogOut, PhoneCall, SearchCheck, ShieldCheck, User } from 'lucide-react';
+import { Bell, CheckCircle2, FilePlus2, LogOut, PhoneCall, Radio, SearchCheck, ShieldCheck, User } from 'lucide-react';
 import { api, formatSlaCountdown, setInMemoryAuthToken, STATUS_LABELS, type BootstrapData } from './lib/api';
 import { useLang } from './lib/i18n';
+import { useGrievanceStream, type GrievanceStreamEvent } from './lib/realtime';
 import type { AuthUser, PortalRoute, UserRole } from './shared/types';
 import { RoleAccessView, ROLE_IMG } from './components/RoleAccessView';
 import { RegisterView } from './components/RegisterView';
@@ -77,6 +78,45 @@ export default function App() {
     setAuthUser(snapshot.user);
     return snapshot;
   }, []);
+
+  // --- Real-time (SSE) live updates: refresh list + toast + "● Live" indicator ---
+  const [liveToast, setLiveToast] = useState<{ id: number; titleEn: string; titleBn: string } | null>(
+    null,
+  );
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const scheduleBootstrapRefresh = useCallback(() => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    refreshTimer.current = setTimeout(() => {
+      loadAuthenticatedState().catch(() => undefined);
+    }, 450);
+  }, [loadAuthenticatedState]);
+
+  const handleLiveEvent = useCallback(
+    (e: GrievanceStreamEvent) => {
+      scheduleBootstrapRefresh();
+      const area =
+        [e.zone, e.cityCorporation].filter(Boolean).join(' · ') || e.locationLabel || '';
+      const label: Record<GrievanceStreamEvent['event'], { en: string; bn: string }> = {
+        'grievance:created': { en: 'New grievance filed', bn: 'নতুন অভিযোগ এসেছে' },
+        'grievance:assigned': { en: 'Case assigned to you', bn: 'আপনাকে কেস বরাদ্দ হয়েছে' },
+        'grievance:updated': { en: 'Case status updated', bn: 'কেসের অবস্থা হালনাগাদ' },
+      };
+      const l = label[e.event];
+      setLiveToast({
+        id: Date.now(),
+        titleEn: area ? `${l.en} — ${area}` : l.en,
+        titleBn: area ? `${l.bn} — ${area}` : l.bn,
+      });
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+      toastTimer.current = setTimeout(() => setLiveToast(null), 6000);
+    },
+    [scheduleBootstrapRefresh],
+  );
+
+  const streamEnabled = Boolean(authUser) && route !== '/login' && route !== '/register';
+  const { connected: liveConnected } = useGrievanceStream(streamEnabled, handleLiveEvent);
 
   // Initial session probe
   useEffect(() => {
@@ -548,6 +588,25 @@ export default function App() {
               <span className="hidden md:inline font-semibold tracking-wide">{t('Hotline', 'হটলাইন')}</span>
             </a>
 
+            {/* Real-time connection indicator (● Live) */}
+            {streamEnabled && (
+              <span
+                title={
+                  liveConnected
+                    ? t('Live updates connected', 'লাইভ আপডেট সংযুক্ত')
+                    : t('Reconnecting…', 'পুনঃসংযোগ হচ্ছে…')
+                }
+                className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-[11px] font-bold border transition-colors ${
+                  liveConnected
+                    ? 'bg-[#006A4E]/10 border-[#006A4E] text-[#006A4E]'
+                    : 'bg-slate-100 border-slate-300 text-slate-500'
+                }`}
+              >
+                <Radio className={`w-3.5 h-3.5 ${liveConnected ? 'animate-pulse' : ''}`} />
+                {liveConnected ? t('Live', 'লাইভ') : t('Connecting…', 'সংযোগ হচ্ছে…')}
+              </span>
+            )}
+
             {/* Bilingual pill toggle (English / বাংলা) */}
             <div className="hidden md:inline-flex items-center rounded-full border border-[#006A4E] p-0.5 text-[11px] font-semibold select-none">
               <button
@@ -889,6 +948,31 @@ export default function App() {
           <span className="text-[#064E3B]/75">{t('ekID SSO · 7-Role RBAC · PostGIS + H3 · SHA-256 Audit Ledger', 'ইকেআইডি এসএসও · ৭-রোল আরবিএসি · পোস্টজিআইএস + এইচ৩ · এসএইচএ-২৫৬ অডিট লেজার')}</span>
         </div>
       </footer>
+
+      {/* Live update toast (bilingual) */}
+      {liveToast && (
+        <div className="fixed top-20 right-5 z-[60] max-w-xs animate-fade-in-up">
+          <div className="flex items-start gap-2.5 rounded-xl border border-[#006A4E] bg-white shadow-lg px-4 py-3">
+            <span className="mt-1 inline-flex h-2.5 w-2.5 shrink-0 rounded-full bg-[#006A4E] animate-pulse" />
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold text-[#006A4E] uppercase tracking-wide">
+                {t('Live', 'লাইভ')}
+              </div>
+              <div className="text-xs text-slate-800 leading-snug">
+                {t(liveToast.titleEn, liveToast.titleBn)}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLiveToast(null)}
+              className="ml-1 text-slate-400 hover:text-slate-700 text-xs"
+              aria-label={t('Dismiss', 'বন্ধ করুন')}
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

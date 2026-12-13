@@ -68,6 +68,11 @@ export function setInMemoryAuthToken(token: string | null) {
   inMemoryToken = token;
 }
 
+/** The current in-memory auth token (used to authenticate the SSE EventSource). */
+export function getInMemoryAuthToken(): string | null {
+  return inMemoryToken;
+}
+
 async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',

@@ -39,10 +39,20 @@ interface CitizenPortalViewProps {
 }
 
 const LOCATION_PRESETS = [
-  { label: 'Mirpur-10 Circle, Ward-14 (Dhaka)', lat: 23.8069, lng: 90.3687 },
-  { label: 'Dhanmondi Road 27 (DSCC Zone-1)', lat: 23.7461, lng: 90.3742 },
-  { label: 'Hemayetpur Link Road (Savar Upazila)', lat: 23.8583, lng: 90.2667 },
-  { label: 'Uttara Sector 9 (DESCO Feeder)', lat: 23.8759, lng: 90.3795 },
+  // --- DNCC (North) ---
+  { label: 'DNCC · Mirpur-10, Ward-14', lat: 23.8069, lng: 90.3687 },
+  { label: 'DNCC · Uttara Sector 7–11, Ward-01', lat: 23.8759, lng: 90.3795 },
+  { label: 'DNCC · Gulshan / Banani, Ward-19', lat: 23.7925, lng: 90.4043 },
+  { label: 'DNCC · Mohammadpur, Ward-33', lat: 23.7601, lng: 90.3597 },
+  { label: 'DNCC · Badda, Ward-21', lat: 23.7806, lng: 90.4258 },
+  // --- DSCC (South) ---
+  { label: 'DSCC · Dhanmondi, Ward-15', lat: 23.7461, lng: 90.3742 },
+  { label: 'DSCC · Shahbagh, Ward-20', lat: 23.7389, lng: 90.3958 },
+  { label: 'DSCC · Motijheel, Ward-09', lat: 23.7330, lng: 90.4172 },
+  { label: 'DSCC · Lalbagh / Old Dhaka, Ward-23', lat: 23.7190, lng: 90.3880 },
+  { label: 'DSCC · Jatrabari, Ward-48', lat: 23.7104, lng: 90.4340 },
+  // --- Non-Dhaka fallback ---
+  { label: 'Savar Upazila (non-Dhaka)', lat: 23.8583, lng: 90.2667 },
 ];
 
 const TIMELINE_STEPS = [

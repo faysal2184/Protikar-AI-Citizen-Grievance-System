@@ -102,6 +102,13 @@ model User {
   citizenUctHash     String?       @unique @map("citizen_uct_hash")
   credibilityScore   Int           @default(100) @map("credibility_score")
   falseStrikes       Int           @default(0)
+  // --- Dhaka jurisdiction (DNCC / DSCC) & assignment routing ---
+  cityCorporation         String? @map("city_corporation")
+  zone                    String?
+  ward                    String?
+  assignedTriageOfficerId String? @map("assigned_triage_officer_id")
+  assignedDeptOfficerId   String? @map("assigned_dept_officer_id")
+  assignedFieldAgentId    String? @map("assigned_field_agent_id")
   passwordHash       String        @map("password_hash")
   complaints         Complaint[]
   assignedTasks      Assignment[]  @relation("AssignedToUser")
@@ -146,6 +153,15 @@ model Complaint {
   slaDeadline         DateTime           @map("sla_deadline")
   slaPausedAt         DateTime?          @map("sla_paused_at")
   escalationLevel     Int                @default(0) @map("escalation_level")
+  // --- Dhaka jurisdiction (DNCC / DSCC) & strict assignment routing ---
+  cityCorporation         String? @map("city_corporation")
+  zone                    String?
+  ward                    String?
+  assignedTriageOfficerId String? @map("assigned_triage_officer_id")
+  assignedDeptOfficerId   String? @map("assigned_dept_officer_id")
+  assignedFieldAgentId    String? @map("assigned_field_agent_id")
+  // Lossless snapshot of the in-memory workflow object for restart hydration.
+  snapshotJson            Json?   @map("snapshot_json")
   status              ComplaintStatus    @default(ROUTED)
   assignments         Assignment[]
   resolutionReports   ResolutionReport[]
@@ -153,6 +169,8 @@ model Complaint {
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 
+  @@index([cityCorporation, zone, ward])
+  @@index([assignedSeatId])
   @@map("complaints")
 }
 
