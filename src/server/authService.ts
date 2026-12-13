@@ -8,6 +8,10 @@ import type {
   UserRole,
 } from '../shared/types.ts';
 import { CITIZEN_PROFILES } from './organogram.ts';
+import { sendOtpEmail } from './mailer.ts';
+
+/** OTP delivery channel the user chose on the registration / recovery form. */
+export type OtpChannel = 'email' | 'mobile';
 
 export interface StoredAccount extends AuthUser {
   userId: string;
@@ -52,6 +56,20 @@ export function normalizeBdPhone(raw: string): string | null {
 export function maskPhone(phone: string): string {
   if (phone.length < 7) return '****';
   return `${phone.slice(0, 6)}****${phone.slice(-3)}`;
+}
+
+/** Trim + lowercase an email and validate a basic RFC-ish shape. */
+export function normalizeEmail(raw: string): string | null {
+  const cleaned = raw.trim().toLowerCase();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleaned)) return cleaned;
+  return null;
+}
+
+export function maskEmail(email: string): string {
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return '****';
+  const head = local.slice(0, Math.min(2, local.length));
+  return `${head}${'*'.repeat(Math.max(2, local.length - 2))}@${domain}`;
 }
 
 export function validatePorichoyNid(nidRaw: string): {
@@ -535,7 +553,7 @@ export const DEMO_JURISDICTION_ACCOUNTS = DUAL_DEMO_USER_IDS.map((uid) => {
 });
 
 // =============================================================================
-// Phone OTP Store (5-minute TTL)
+// OTP Store (5-minute TTL) — Email OR Mobile channel
 // =============================================================================
 
 interface OtpRecord {
@@ -546,54 +564,111 @@ interface OtpRecord {
 
 const otpStore = new Map<string, OtpRecord>();
 
-export function issuePhoneOtp(
-  phoneRaw: string,
+/** Normalize the OTP target for the chosen channel, or null if it is invalid. */
+function normalizeOtpTarget(channel: OtpChannel, targetRaw: string): string | null {
+  return channel === 'email' ? normalizeEmail(targetRaw) : normalizeBdPhone(targetRaw);
+}
+
+function otpKey(channel: OtpChannel, normalizedTarget: string, purpose: string): string {
+  return `${channel}:${normalizedTarget}:${purpose}`;
+}
+
+function otpHashFor(channel: OtpChannel, normalizedTarget: string, purpose: string, code: string): string {
+  return crypto.createHash('sha256').update(`${channel}:${normalizedTarget}:${purpose}:${code}`).digest('hex');
+}
+
+export interface IssueOtpResult {
+  channel: OtpChannel;
+  /** Masked phone or email the code was dispatched to. */
+  maskedTarget: string;
+  /** Kept for backward compatibility with the mobile-only callers. */
+  maskedPhone: string;
+  expiresInSeconds: number;
+  /** For the email channel: whether Gmail SMTP actually accepted the message. */
+  emailDelivered?: boolean;
+  /** Only present outside production, so the sandbox flow stays usable. */
+  sandboxVerificationCode?: string;
+}
+
+/**
+ * Issues a 6-digit OTP for the chosen channel. For `email` it is sent over
+ * Gmail SMTP (nodemailer); for `mobile` it rides the existing SMS/sandbox flow.
+ */
+export async function issueOtp(
+  channel: OtpChannel,
+  targetRaw: string,
   purpose: 'REGISTER' | 'RECOVERY'
-): { maskedPhone: string; expiresInSeconds: number; sandboxVerificationCode?: string } {
-  const normalized = normalizeBdPhone(phoneRaw);
+): Promise<IssueOtpResult> {
+  const normalized = normalizeOtpTarget(channel, targetRaw);
   if (!normalized) {
-    throw new Error('Enter a valid Bangladesh mobile number (+8801XXXXXXXXX or 01XXXXXXXXX).');
+    throw new Error(
+      channel === 'email'
+        ? 'Enter a valid email address to receive the Email OTP.'
+        : 'Enter a valid Bangladesh mobile number (+8801XXXXXXXXX or 01XXXXXXXXX).'
+    );
   }
+
   if (purpose === 'RECOVERY') {
-    const exists = ACCOUNT_REGISTRY.some((a) => a.phone === normalized);
+    const exists = ACCOUNT_REGISTRY.some((a) =>
+      channel === 'email' ? a.email?.toLowerCase() === normalized : a.phone === normalized
+    );
     if (!exists) {
-      throw new Error('No registered ekID account found for this phone number.');
+      throw new Error(
+        channel === 'email'
+          ? 'No registered ekID account found for this email address.'
+          : 'No registered ekID account found for this phone number.'
+      );
     }
   }
+
   const code = String(crypto.randomInt(100000, 999999));
-  const otpHash = crypto.createHash('sha256').update(`${normalized}:${purpose}:${code}`).digest('hex');
-  otpStore.set(`${normalized}:${purpose}`, {
-    otpHash,
+  otpStore.set(otpKey(channel, normalized, purpose), {
+    otpHash: otpHashFor(channel, normalized, purpose, code),
     purpose,
     expiresAt: Date.now() + 5 * 60 * 1000,
   });
 
+  let emailDelivered: boolean | undefined;
+  if (channel === 'email') {
+    emailDelivered = await sendOtpEmail(normalized, code, purpose);
+  }
+
   return {
-    maskedPhone: maskPhone(normalized),
+    channel,
+    maskedTarget: channel === 'email' ? maskEmail(normalized) : maskPhone(normalized),
+    maskedPhone: channel === 'email' ? maskEmail(normalized) : maskPhone(normalized),
     expiresInSeconds: 300,
+    ...(channel === 'email' ? { emailDelivered } : {}),
     ...(process.env.NODE_ENV !== 'production' ? { sandboxVerificationCode: code } : {}),
   };
 }
 
-export function verifyPhoneOtp(
-  phoneRaw: string,
+export function verifyOtp(
+  channel: OtpChannel,
+  targetRaw: string,
   otpCode: string,
   purpose: 'REGISTER' | 'RECOVERY'
 ): boolean {
-  const normalized = normalizeBdPhone(phoneRaw);
+  const normalized = normalizeOtpTarget(channel, targetRaw);
   if (!normalized) return false;
-  const key = `${normalized}:${purpose}`;
+  const key = otpKey(channel, normalized, purpose);
   const rec = otpStore.get(key);
   if (!rec || rec.expiresAt < Date.now()) return false;
-  const actualHash = crypto
-    .createHash('sha256')
-    .update(`${normalized}:${purpose}:${otpCode.trim()}`)
-    .digest('hex');
+  const actualHash = otpHashFor(channel, normalized, purpose, otpCode.trim());
   const ok = crypto.timingSafeEqual(Buffer.from(actualHash), Buffer.from(rec.otpHash));
   if (ok) {
     otpStore.delete(key);
   }
   return ok;
+}
+
+/** Mobile-channel convenience wrapper retained for the account-recovery flow. */
+export function verifyPhoneOtp(
+  phoneRaw: string,
+  otpCode: string,
+  purpose: 'REGISTER' | 'RECOVERY'
+): boolean {
+  return verifyOtp('mobile', phoneRaw, otpCode, purpose);
 }
 
 // =============================================================================
@@ -609,6 +684,8 @@ export interface RegisterInput {
   password: string;
   confirmPassword: string;
   otpCode: string;
+  /** Which channel the OTP was sent to and must be verified against. */
+  otpChannel?: OtpChannel;
   department?: string;
   doptorSeatId?: string;
   employeeId?: string;
@@ -623,16 +700,33 @@ export function registerAccount(input: RegisterInput): {
     throw new Error('Full Name must be at least 3 characters.');
   }
 
+  const otpChannel: OtpChannel = input.otpChannel === 'email' ? 'email' : 'mobile';
+
+  // Phone is required for the Mobile OTP channel; optional (secondary) for Email.
   const normalizedPhone = normalizeBdPhone(input.phone);
-  if (!normalizedPhone) {
+  if (otpChannel === 'mobile' && !normalizedPhone) {
     throw new Error('Valid Bangladesh mobile number (+8801XXXXXXXXX) is required.');
   }
-  if (ACCOUNT_REGISTRY.some((a) => a.phone === normalizedPhone)) {
+  if (normalizedPhone && ACCOUNT_REGISTRY.some((a) => a.phone === normalizedPhone)) {
     throw new Error('This phone number is already registered with an ekID account.');
   }
 
-  if (!verifyPhoneOtp(normalizedPhone, input.otpCode, 'REGISTER')) {
-    throw new Error('Invalid or expired Phone OTP code. Request a new OTP and verify.');
+  // Email is required for the Email OTP channel; optional for Mobile.
+  const normalizedEmail = input.email ? normalizeEmail(input.email) : null;
+  if (otpChannel === 'email' && !normalizedEmail) {
+    throw new Error('A valid email address is required to receive and verify the Email OTP.');
+  }
+  if (normalizedEmail && ACCOUNT_REGISTRY.some((a) => a.email?.toLowerCase() === normalizedEmail)) {
+    throw new Error('This email address is already registered with an ekID account.');
+  }
+
+  // Verify the OTP against whichever channel the user chose.
+  if (otpChannel === 'email') {
+    if (!verifyOtp('email', normalizedEmail!, input.otpCode, 'REGISTER')) {
+      throw new Error('Invalid or expired Email OTP code. Request a new OTP and verify.');
+    }
+  } else if (!verifyOtp('mobile', normalizedPhone!, input.otpCode, 'REGISTER')) {
+    throw new Error('Invalid or expired Mobile OTP code. Request a new OTP and verify.');
   }
 
   const nidCheck = validatePorichoyNid(input.nidNumber);
@@ -684,8 +778,8 @@ export function registerAccount(input: RegisterInput): {
     ekid,
     role,
     displayName: fullName,
-    phone: normalizedPhone,
-    email: input.email?.trim() || null,
+    phone: normalizedPhone ?? '',
+    email: normalizedEmail ?? input.email?.trim() ?? null,
     nidHash: nidCheck.nidHash,
     nidMasked: nidCheck.nidMasked,
     employeeId: isCitizen ? null : input.employeeId!.trim(),

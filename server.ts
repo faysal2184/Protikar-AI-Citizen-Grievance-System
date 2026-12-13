@@ -10,7 +10,7 @@ import {
   clearSessionCookie,
   DEMO_JURISDICTION_ACCOUNTS,
   extractAuthUser,
-  issuePhoneOtp,
+  issueOtp,
   listRegisteredUsersForAdmin,
   maskPhone,
   recoverAccountByOtp,
@@ -23,6 +23,7 @@ import {
   verifyJwt,
   verifyOfficialAccount,
   type AuthenticatedRequest,
+  type OtpChannel,
 } from './src/server/authService.ts';
 import { DOPTOR_SEATS, GIS_JURISDICTIONS, resolveGisJurisdiction } from './src/server/organogram.ts';
 import { workflowStore } from './src/server/workflowEngine.ts';
@@ -239,14 +240,20 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/otp/send', (req, res) => {
+  app.post('/api/auth/otp/send', async (req, res) => {
     try {
-      const { phone, purpose } = req.body ?? {};
-      if (!phone || (purpose !== 'REGISTER' && purpose !== 'RECOVERY')) {
-        res.status(400).json({ error: 'Valid phone and purpose (REGISTER or RECOVERY) are required.' });
+      const { channel, target, phone, purpose } = req.body ?? {};
+      const otpChannel: OtpChannel = channel === 'email' ? 'email' : 'mobile';
+      // `target` carries the email or phone for the chosen channel; `phone` is
+      // accepted as a fallback so the existing mobile-only callers keep working.
+      const otpTarget = String(target ?? phone ?? '').trim();
+      if (!otpTarget || (purpose !== 'REGISTER' && purpose !== 'RECOVERY')) {
+        res.status(400).json({
+          error: 'A valid target (email or phone) and purpose (REGISTER or RECOVERY) are required.',
+        });
         return;
       }
-      const result = issuePhoneOtp(String(phone), purpose);
+      const result = await issueOtp(otpChannel, otpTarget, purpose);
       res.json({ ok: true, ...result });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to issue OTP.' });
@@ -264,6 +271,7 @@ async function startServer() {
         password,
         confirmPassword,
         otpCode,
+        otpChannel,
         department,
         doptorSeatId,
         employeeId,
@@ -278,6 +286,7 @@ async function startServer() {
         password: String(password ?? ''),
         confirmPassword: String(confirmPassword ?? ''),
         otpCode: String(otpCode ?? ''),
+        otpChannel: otpChannel === 'email' ? 'email' : 'mobile',
         department: department ? String(department) : undefined,
         doptorSeatId: doptorSeatId ? String(doptorSeatId) : undefined,
         employeeId: employeeId ? String(employeeId) : undefined,

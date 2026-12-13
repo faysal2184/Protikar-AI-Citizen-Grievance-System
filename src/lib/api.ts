@@ -104,15 +104,22 @@ export const api = {
       demoPersonas: DemoPersonaInfo[];
       jurisdictionDemoAccounts?: JurisdictionDemoAccount[];
     }>('/api/auth/me'),
-  sendOtp: (phone: string, purpose: 'REGISTER' | 'RECOVERY') =>
+  sendOtp: (
+    target: string,
+    purpose: 'REGISTER' | 'RECOVERY',
+    channel: 'email' | 'mobile' = 'mobile'
+  ) =>
     apiJson<{
       ok: boolean;
+      channel: 'email' | 'mobile';
+      maskedTarget: string;
       maskedPhone: string;
       expiresInSeconds: number;
+      emailDelivered?: boolean;
       sandboxVerificationCode?: string;
     }>('/api/auth/otp/send', {
       method: 'POST',
-      body: JSON.stringify({ phone, purpose }),
+      body: JSON.stringify({ channel, target, phone: channel === 'mobile' ? target : undefined, purpose }),
     }),
   register: (body: {
     fullName: string;
@@ -123,6 +130,7 @@ export const api = {
     password: string;
     confirmPassword: string;
     otpCode: string;
+    otpChannel?: 'email' | 'mobile';
     department?: string;
     doptorSeatId?: string;
     employeeId?: string;

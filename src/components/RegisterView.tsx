@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, CheckCircle2, KeyRound, ShieldCheck, Smartphone, UserPlus } from 'lucide-react';
+import { ArrowRight, CheckCircle2, KeyRound, Mail, ShieldCheck, Smartphone, UserPlus } from 'lucide-react';
 import { api } from '../lib/api';
 import { useLang } from '../lib/i18n';
 import type { UserRole } from '../shared/types';
@@ -58,6 +58,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onNavigateLogin }) =
   const { t } = useLang();
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('+8801');
+  const [otpChannel, setOtpChannel] = useState<'email' | 'mobile'>('mobile');
   const [otpCode, setOtpCode] = useState('');
   const [otpSentMsg, setOtpSentMsg] = useState<string | null>(null);
   const [sandboxCode, setSandboxCode] = useState<string | null>(null);
@@ -85,15 +86,44 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onNavigateLogin }) =
   const nidClean = nidNumber.replace(/[\s-]/g, '');
   const nidValid = /^\d{10}$|^\d{17}$/.test(nidClean);
 
+  const switchOtpChannel = (channel: 'email' | 'mobile') => {
+    setOtpChannel(channel);
+    setOtpSentMsg(null);
+    setSandboxCode(null);
+    setOtpCode('');
+    setErrorMsg(null);
+  };
+
   const handleSendOtp = async () => {
     setErrorMsg(null);
     setOtpSentMsg(null);
+    setSandboxCode(null);
+    const target = otpChannel === 'email' ? email.trim() : phone.trim();
+    if (!target) {
+      setErrorMsg(
+        otpChannel === 'email'
+          ? t('Enter your email address to receive the Email OTP.', 'ইমেইল ওটিপি পেতে আপনার ইমেইল ঠিকানা লিখুন।')
+          : t('Enter your mobile number to receive the Mobile OTP.', 'মোবাইল ওটিপি পেতে আপনার মোবাইল নম্বর লিখুন।')
+      );
+      return;
+    }
     setOtpBusy(true);
     try {
-      const res = await api.sendOtp(phone, 'REGISTER');
-      setOtpSentMsg(
-        `${t('6-digit OTP dispatched to', '৬-সংখ্যার ওটিপি পাঠানো হয়েছে')} ${res.maskedPhone} ${t('(valid 5 min).', '(৫ মিনিট পর্যন্ত বৈধ)।')}`
-      );
+      const res = await api.sendOtp(target, 'REGISTER', otpChannel);
+      if (otpChannel === 'email' && res.emailDelivered === false && !res.sandboxVerificationCode) {
+        setOtpSentMsg(
+          t(
+            'Email OTP delivery is unavailable right now. Please use Mobile OTP instead.',
+            'এই মুহূর্তে ইমেইল ওটিপি পাঠানো যাচ্ছে না। অনুগ্রহ করে মোবাইল ওটিপি ব্যবহার করুন।'
+          )
+        );
+      } else {
+        setOtpSentMsg(
+          otpChannel === 'email'
+            ? `${t('A 6-digit OTP has been sent to your email', 'আপনার ইমেইলে ৬-সংখ্যার ওটিপি পাঠানো হয়েছে')} ${res.maskedTarget} ${t('(valid 5 min).', '(৫ মিনিট পর্যন্ত বৈধ)।')}`
+            : `${t('A 6-digit OTP has been sent to', '৬-সংখ্যার ওটিপি পাঠানো হয়েছে')} ${res.maskedTarget} ${t('(valid 5 min).', '(৫ মিনিট পর্যন্ত বৈধ)।')}`
+        );
+      }
       if (res.sandboxVerificationCode) {
         setSandboxCode(res.sandboxVerificationCode);
         setOtpCode(res.sandboxVerificationCode);
@@ -119,6 +149,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onNavigateLogin }) =
         password,
         confirmPassword,
         otpCode,
+        otpChannel,
         ...(isOfficialRole
           ? { department, doptorSeatId, employeeId }
           : {}),
@@ -212,8 +243,8 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onNavigateLogin }) =
           </h1>
           <p className="text-sm text-slate-600 max-w-2xl">
             {t(
-              'Register once with Porichoy NID & Mobile OTP verification. Citizens receive instant access; official staff roles route to System Administrator verification.',
-              'পরিচয় এনআইডি ও মোবাইল ওটিপি যাচাইয়ের মাধ্যমে একবার নিবন্ধন করুন। নাগরিকরা তাৎক্ষণিক অ্যাক্সেস পান; দাপ্তরিক কর্মীদের রোল সিস্টেম প্রশাসকের যাচাইয়ের জন্য প্রেরিত হয়।'
+              'Register once with Porichoy NID and your choice of Email OTP or Mobile OTP verification. Citizens receive instant access; official staff roles route to System Administrator verification.',
+              'পরিচয় এনআইডি এবং আপনার পছন্দমতো ইমেইল ওটিপি বা মোবাইল ওটিপি যাচাইয়ের মাধ্যমে একবার নিবন্ধন করুন। নাগরিকরা তাৎক্ষণিক অ্যাক্সেস পান; দাপ্তরিক কর্মীদের রোল সিস্টেম প্রশাসকের যাচাইয়ের জন্য প্রেরিত হয়।'
             )}
           </p>
         </div>
@@ -270,42 +301,112 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onNavigateLogin }) =
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              {t('Mobile Number (+8801XXXXXXXXX) *', 'মোবাইল নম্বর (+8801XXXXXXXXX) *')}
+              {otpChannel === 'mobile'
+                ? t('Mobile Number (+8801XXXXXXXXX) *', 'মোবাইল নম্বর (+8801XXXXXXXXX) *')
+                : t('Mobile Number (+8801XXXXXXXXX) — optional', 'মোবাইল নম্বর (+8801XXXXXXXXX) — ঐচ্ছিক')}
             </label>
             <div className="flex gap-2">
               <input
                 type="tel"
-                required
+                required={otpChannel === 'mobile'}
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="+88017XXXXXXXX"
                 className="flex-1 text-sm font-mono border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#006A4E]"
               />
-              <button
-                type="button"
-                disabled={otpBusy}
-                onClick={handleSendOtp}
-                className="px-3 py-2 text-xs font-semibold text-[#006A4E] bg-[#F7FAF8] hover:bg-emerald-100 border border-[#D5E8E0] rounded-lg whitespace-nowrap shrink-0 inline-flex items-center gap-1"
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                {otpBusy ? t('Sending...', 'পাঠানো হচ্ছে...') : t('Send OTP', 'ওটিপি পাঠান')}
-              </button>
+              {otpChannel === 'mobile' && (
+                <button
+                  type="button"
+                  disabled={otpBusy}
+                  onClick={handleSendOtp}
+                  className="px-3 py-2 text-xs font-semibold text-[#006A4E] bg-[#F7FAF8] hover:bg-emerald-100 border border-[#D5E8E0] rounded-lg whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  {otpBusy ? t('Sending...', 'পাঠানো হচ্ছে...') : t('Send OTP', 'ওটিপি পাঠান')}
+                </button>
+              )}
             </div>
-            {otpSentMsg && (
-              <div className="text-[11px] text-[#006A4E] mt-1">
-                {otpSentMsg}
-                {sandboxCode && (
-                  <span className="ml-1 font-mono font-semibold">
-                    ({t('Sandbox OTP', 'স্যান্ডবক্স ওটিপি')}: {sandboxCode})
-                  </span>
-                )}
-              </div>
-            )}
           </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              {t('Mobile OTP Verification Code *', 'মোবাইল ওটিপি যাচাই কোড *')}
+              {otpChannel === 'email'
+                ? t('Email Address *', 'ইমেইল ঠিকানা *')
+                : t('Email Address (Optional)', 'ইমেইল ঠিকানা (ঐচ্ছিক)')}
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="email"
+                required={otpChannel === 'email'}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@domain.gov.bd"
+                className="flex-1 text-sm border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#006A4E]"
+              />
+              {otpChannel === 'email' && (
+                <button
+                  type="button"
+                  disabled={otpBusy}
+                  onClick={handleSendOtp}
+                  className="px-3 py-2 text-xs font-semibold text-[#006A4E] bg-[#F7FAF8] hover:bg-emerald-100 border border-[#D5E8E0] rounded-lg whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  {otpBusy ? t('Sending...', 'পাঠানো হচ্ছে...') : t('Send OTP', 'ওটিপি পাঠান')}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* OTP Verification Method: Email OR Mobile */}
+        <div className="p-4 bg-[#F7FAF8] border border-[#D5E8E0] rounded-xl space-y-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#006A4E]">
+            <KeyRound className="w-4 h-4" />
+            {t('Choose OTP Verification Method', 'ওটিপি যাচাইয়ের মাধ্যম নির্বাচন করুন')}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => switchOtpChannel('email')}
+              className={`px-3 py-2.5 text-xs font-semibold rounded-lg border inline-flex items-center justify-center gap-1.5 transition-colors ${
+                otpChannel === 'email'
+                  ? 'bg-[#006A4E] text-white border-[#006A4E]'
+                  : 'bg-white text-slate-700 border-slate-300 hover:border-[#006A4E]/60'
+              }`}
+            >
+              <Mail className="w-3.5 h-3.5" />
+              {t('Email OTP', 'ইমেইল ওটিপি')}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchOtpChannel('mobile')}
+              className={`px-3 py-2.5 text-xs font-semibold rounded-lg border inline-flex items-center justify-center gap-1.5 transition-colors ${
+                otpChannel === 'mobile'
+                  ? 'bg-[#006A4E] text-white border-[#006A4E]'
+                  : 'bg-white text-slate-700 border-slate-300 hover:border-[#006A4E]/60'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              {t('Mobile OTP', 'মোবাইল ওটিপি')}
+            </button>
+          </div>
+
+          {otpSentMsg && (
+            <div className="text-[11px] text-[#006A4E]">
+              {otpSentMsg}
+              {sandboxCode && (
+                <span className="ml-1 font-mono font-semibold">
+                  ({t('Sandbox OTP', 'স্যান্ডবক্স ওটিপি')}: {sandboxCode})
+                </span>
+              )}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              {otpChannel === 'email'
+                ? t('Email OTP Verification Code *', 'ইমেইল ওটিপি যাচাই কোড *')
+                : t('Mobile OTP Verification Code *', 'মোবাইল ওটিপি যাচাই কোড *')}
             </label>
             <input
               type="text"
@@ -313,50 +414,41 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ onNavigateLogin }) =
               maxLength={6}
               value={otpCode}
               onChange={(e) => setOtpCode(e.target.value)}
-              placeholder={t('6-digit SMS OTP', '৬-সংখ্যার এসএমএস ওটিপি')}
+              placeholder={
+                otpChannel === 'email'
+                  ? t('6-digit Email OTP', '৬-সংখ্যার ইমেইল ওটিপি')
+                  : t('6-digit SMS OTP', '৬-সংখ্যার এসএমএস ওটিপি')
+              }
               className="w-full text-sm font-mono border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#006A4E]"
             />
           </div>
+        </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="text-xs font-medium text-slate-700">
-                {t('NID Number (10 or 17 digits) *', 'এনআইডি নম্বর (১০ বা ১৭ সংখ্যা) *')}
-              </label>
-              {nidClean.length > 0 && (
-                <span
-                  className={`text-[11px] font-mono ${
-                    nidValid ? 'text-[#006A4E]' : 'text-amber-700'
-                  }`}
-                >
-                  {nidValid
-                    ? t('Porichoy Format Valid', 'পরিচয় ফরম্যাট সঠিক')
-                    : `${nidClean.length} ${t('digits (need 10 or 17)', 'সংখ্যা (১০ বা ১৭ প্রয়োজন)')}`}
-                </span>
-              )}
-            </div>
-            <input
-              type="text"
-              required
-              value={nidNumber}
-              onChange={(e) => setNidNumber(e.target.value)}
-              placeholder={t('10-digit Smart NID or 17-digit NID', '১০-সংখ্যার স্মার্ট এনআইডি বা ১৭-সংখ্যার এনআইডি')}
-              className="w-full text-sm font-mono border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#006A4E]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">
-              {t('Email Address (Optional)', 'ইমেইল ঠিকানা (ঐচ্ছিক)')}
+        <div>
+          <div className="flex items-center justify-between mb-1">
+            <label className="text-xs font-medium text-slate-700">
+              {t('NID Number (10 or 17 digits) *', 'এনআইডি নম্বর (১০ বা ১৭ সংখ্যা) *')}
             </label>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@domain.gov.bd"
-              className="w-full text-sm border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#006A4E]"
-            />
+            {nidClean.length > 0 && (
+              <span
+                className={`text-[11px] font-mono ${
+                  nidValid ? 'text-[#006A4E]' : 'text-amber-700'
+                }`}
+              >
+                {nidValid
+                  ? t('Porichoy Format Valid', 'পরিচয় ফরম্যাট সঠিক')
+                  : `${nidClean.length} ${t('digits (need 10 or 17)', 'সংখ্যা (১০ বা ১৭ প্রয়োজন)')}`}
+              </span>
+            )}
           </div>
+          <input
+            type="text"
+            required
+            value={nidNumber}
+            onChange={(e) => setNidNumber(e.target.value)}
+            placeholder={t('10-digit Smart NID or 17-digit NID', '১০-সংখ্যার স্মার্ট এনআইডি বা ১৭-সংখ্যার এনআইডি')}
+            className="w-full text-sm font-mono border border-slate-300 rounded-lg px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#006A4E]"
+          />
         </div>
 
         {/* Role-Conditional Official / Doptor Fields */}

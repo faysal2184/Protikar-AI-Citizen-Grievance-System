@@ -41,3 +41,9 @@ services:
       # is the default. Override as needed.
       - key: GEMINI_MODEL
         value: "gemini-3.5-flash-lite"
+      # Gmail SMTP for real Email OTP on registration (nodemailer). SMTP_PASS must be
+      # a Gmail App Password. Absent => Email OTP not delivered (Mobile OTP still works).
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
