@@ -9,6 +9,7 @@ import {
   authenticateByCredentials,
   authenticateDemoRole,
   clearSessionCookie,
+  DEMO_JURISDICTION_ACCOUNTS,
   extractAuthUser,
   issuePhoneOtp,
   listRegisteredUsersForAdmin,
@@ -235,6 +236,7 @@ async function startServer() {
         doptorSeatId: a.doptorSeatId,
         landingRoute: a.landingRoute,
       })),
+      jurisdictionDemoAccounts: DEMO_JURISDICTION_ACCOUNTS,
     });
   });
 
@@ -412,6 +414,23 @@ async function startServer() {
       esbOutbox: workflowStore.esbOutbox,
       registeredUsers: user.role === 'SYSTEM_ADMIN' ? listRegisteredUsersForAdmin() : [],
     });
+  });
+
+  // ===========================================================================
+  // 2a2. Grievance list — dual-isolation (department × zone) filtered to the user.
+  // ===========================================================================
+  app.get('/api/grievances', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = req.authUser!;
+    const grievances = workflowStore.complaints
+      .filter((c) => isComplaintVisibleTo(user, c))
+      .map((c) =>
+        c.isAnonymous &&
+        (['FIELD_WORKER', 'DEPT_OFFICER'].includes(user.role) ||
+          (user.role === 'CITIZEN' && c.citizenUctHash !== user.citizenUctHash))
+          ? { ...c, citizenUctHash: 'REDACTED_WHISTLEBLOWER', citizenMaskedLabel: `Whistleblower · ${c.citizenUctHash.slice(0, 8)}` }
+          : c,
+      );
+    res.json({ grievances, count: grievances.length });
   });
 
   // ===========================================================================

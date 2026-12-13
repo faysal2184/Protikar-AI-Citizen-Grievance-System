@@ -109,6 +109,7 @@ function toComplaintRow(c: Complaint, citizenId: string) {
     slaPausedAt: c.slaPausedAt ? new Date(c.slaPausedAt) : null,
     escalationLevel: c.escalationLevel,
     status: c.status,
+    serviceDepartment: c.department ?? null,
     cityCorporation: c.cityCorporation ?? null,
     zone: c.zone ?? null,
     ward: c.ward ?? null,

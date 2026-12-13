@@ -36,6 +36,16 @@ export interface DemoPersonaInfo {
   landingRoute: PortalRoute;
 }
 
+export interface JurisdictionDemoAccount {
+  userId: string;
+  role: UserRole;
+  displayName: string;
+  department: string | null;
+  departmentBadge: string | null;
+  cityCorporation: 'DNCC' | 'DSCC' | 'OTHER' | null;
+  zone: string | null;
+}
+
 export interface BootstrapData {
   user: AuthUser;
   citizens: CitizenIdentity[];
@@ -97,7 +107,12 @@ async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  authMe: () => apiJson<{ user: AuthUser | null; demoPersonas: DemoPersonaInfo[] }>('/api/auth/me'),
+  authMe: () =>
+    apiJson<{
+      user: AuthUser | null;
+      demoPersonas: DemoPersonaInfo[];
+      jurisdictionDemoAccounts?: JurisdictionDemoAccount[];
+    }>('/api/auth/me'),
   sendOtp: (phone: string, purpose: 'REGISTER' | 'RECOVERY') =>
     apiJson<{
       ok: boolean;

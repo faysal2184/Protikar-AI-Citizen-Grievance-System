@@ -153,7 +153,8 @@ model Complaint {
   slaDeadline         DateTime           @map("sla_deadline")
   slaPausedAt         DateTime?          @map("sla_paused_at")
   escalationLevel     Int                @default(0) @map("escalation_level")
-  // --- Dhaka jurisdiction (DNCC / DSCC) & strict assignment routing ---
+  // --- Service department (work-type) + Dhaka jurisdiction (dual isolation) ---
+  serviceDepartment       String? @map("service_department")
   cityCorporation         String? @map("city_corporation")
   zone                    String?
   ward                    String?
@@ -169,6 +170,7 @@ model Complaint {
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 
+  @@index([serviceDepartment, cityCorporation, zone])
   @@index([cityCorporation, zone, ward])
   @@index([assignedSeatId])
   @@map("complaints")

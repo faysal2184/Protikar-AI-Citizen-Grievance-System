@@ -14,6 +14,18 @@ import { DeptHeadPortalView } from './components/DeptHeadPortalView';
 import { CabinetPortalView } from './components/CabinetPortalView';
 import { AdminPortalView } from './components/AdminPortalView';
 
+/** Human-readable labels for service departments (dual-isolation axis). */
+const SERVICE_DEPT_LABEL: Record<string, { en: string; bn: string }> = {
+  POWER_DESCO: { en: 'Power (DESCO/DPDC)', bn: 'বিদ্যুৎ (ডেসকো/ডিপিডিসি)' },
+  GAS_TITAS: { en: 'Gas (Titas)', bn: 'গ্যাস (তিতাস)' },
+  WATER_WASA: { en: 'Water & Sewerage', bn: 'পানি ও পয়ঃনিষ্কাশন' },
+  LGD_ROADS: { en: 'Roads, Drainage & Waste', bn: 'সড়ক, নর্দমা ও বর্জ্য' },
+  HEALTH: { en: 'Health', bn: 'স্বাস্থ্য' },
+  LAND: { en: 'Land', bn: 'ভূমি' },
+  TRANSPORT_BRTA: { en: 'Transport (BRTA)', bn: 'পরিবহন (বিআরটিএ)' },
+  GENERAL_ADMIN: { en: 'General / District Admin', bn: 'সাধারণ / জেলা প্রশাসন' },
+};
+
 const ROUTE_ALLOWED_ROLES: Record<Exclude<PortalRoute, '/login' | '/register'>, UserRole[]> = {
   '/portal/citizen': ['CITIZEN', 'SYSTEM_ADMIN'],
   '/portal/triage': ['TRIAGE_OFFICER', 'SYSTEM_ADMIN'],
@@ -358,7 +370,7 @@ export default function App() {
         const myDeptTickets = data.complaints.filter(
           (c) =>
             (c.assignedSeatId === authUser.doptorSeatId ||
-              (authUser.department && c.agencyCode === authUser.department)) &&
+              (authUser.department && c.department === authUser.department)) &&
             !['CLOSED', 'UNFOUNDED_CLEARED'].includes(c.status)
         );
         for (const c of myDeptTickets) {
@@ -652,6 +664,27 @@ export default function App() {
                   )}
                 </button>
 
+                {/* Dual-isolation scope badge: Department • City Corp • Zone */}
+                {authUser.role !== 'CITIZEN' && (authUser.department || authUser.cityCorporation) && (
+                  <span
+                    className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#006A4E]/10 border border-[#006A4E]/25 text-[11px] font-semibold text-[#00523C] max-w-[320px] truncate"
+                    title={t('Your isolation scope', 'আপনার পৃথকীকরণ পরিসর')}
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    {[
+                      authUser.department
+                        ? SERVICE_DEPT_LABEL[authUser.department]
+                          ? t(SERVICE_DEPT_LABEL[authUser.department].en, SERVICE_DEPT_LABEL[authUser.department].bn)
+                          : authUser.department
+                        : null,
+                      authUser.cityCorporation,
+                      authUser.zone,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </span>
+                )}
+
                 {/* Profile Icon */}
                 <button
                   type="button"
@@ -783,7 +816,19 @@ export default function App() {
                       {authUser.department && (
                         <div className="flex justify-between">
                           <span className="text-slate-500">{t('Department', 'দপ্তর')}</span>
-                          <span className="font-mono text-slate-900">{authUser.department}</span>
+                          <span className="font-semibold text-slate-900 text-right">
+                            {SERVICE_DEPT_LABEL[authUser.department]
+                              ? t(SERVICE_DEPT_LABEL[authUser.department].en, SERVICE_DEPT_LABEL[authUser.department].bn)
+                              : authUser.department}
+                          </span>
+                        </div>
+                      )}
+                      {(authUser.cityCorporation || authUser.zone) && (
+                        <div className="flex justify-between">
+                          <span className="text-slate-500">{t('Jurisdiction', 'এখতিয়ার')}</span>
+                          <span className="font-mono text-slate-900 text-right">
+                            {[authUser.cityCorporation, authUser.zone].filter(Boolean).join(' · ')}
+                          </span>
                         </div>
                       )}
                       {authUser.doptorSeatId && (

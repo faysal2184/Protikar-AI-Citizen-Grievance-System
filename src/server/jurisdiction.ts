@@ -1,23 +1,30 @@
 // =============================================================================
-// Strict Dhaka (DNCC / DSCC) jurisdiction visibility rules.
+// Strict DUAL isolation — Service Department (work-type) × Dhaka Zone (area).
 //
-// A grievance is routed to exactly one city corporation (DNCC north / DSCC
-// south). Officers and field agents scoped to a corporation never see the
-// other's complaints; only Cabinet & System Admin see all of Dhaka. Citizens
-// see only their own filings.
+// Every officer/field agent sees ONLY complaints matching BOTH their department
+// AND their zone. Dept Heads see their department across all Dhaka. Triage is
+// scoped to its assigned zone (and department, if set). Only Cabinet & System
+// Admin see across all departments and all zones. Citizens see only their own.
 // =============================================================================
 import type { AuthUser, Complaint } from '../shared/types.ts';
+import { isServiceDepartment } from './serviceTaxonomy.ts';
 
-/** True when the user's corporation matches the complaint's (or either is unscoped/national). */
-export function jurisdictionMatch(user: AuthUser, c: Complaint): boolean {
-  if (!user.cityCorporation || !c.cityCorporation) return true;
-  return user.cityCorporation === c.cityCorporation;
+/** Area match: same city corporation AND same zone (either side unscoped = match). */
+export function zoneMatch(user: AuthUser, c: Complaint): boolean {
+  if (user.cityCorporation && c.cityCorporation && user.cityCorporation !== c.cityCorporation) return false;
+  if (user.zone && c.zone && user.zone !== c.zone) return false;
+  return true;
+}
+
+/** Department match: the user has a real service department and the complaint shares it. */
+export function departmentMatch(user: AuthUser, c: Complaint): boolean {
+  return isServiceDepartment(user.department) && c.department === user.department;
 }
 
 /** Whether a complaint should appear in this user's portal list (bootstrap filter). */
 export function isComplaintVisibleTo(user: AuthUser, c: Complaint): boolean {
   const role = user.role;
-  // Cabinet & Admin: full Dhaka visibility.
+  // Cabinet & Admin: the only roles that see across all departments and zones.
   if (role === 'CABINET' || role === 'SYSTEM_ADMIN') return true;
   // Citizen: only their own grievances.
   if (role === 'CITIZEN') return c.citizenUctHash === user.citizenUctHash;
@@ -30,43 +37,44 @@ export function isComplaintVisibleTo(user: AuthUser, c: Complaint): boolean {
   ) {
     return true;
   }
-  // Strict city-corporation isolation (the headline rule).
-  if (!jurisdictionMatch(user, c)) return false;
-  // A ticket explicitly handed to a specific other field agent / officer is hidden from peers.
-  if (role === 'FIELD_WORKER' && c.assignedFieldAgentId && c.assignedFieldAgentId !== user.userId) {
-    return false;
+  // Department Head: only their own department, across all of Dhaka.
+  if (role === 'DEPT_HEAD') {
+    return departmentMatch(user, c);
   }
-  if (role === 'DEPT_OFFICER' && c.assignedDeptOfficerId && c.assignedDeptOfficerId !== user.userId) {
-    return false;
+  // Department Officer & Field Agent: strict DUAL — department AND zone.
+  if (role === 'DEPT_OFFICER' || role === 'FIELD_WORKER') {
+    if (!departmentMatch(user, c)) return false;
+    if (!zoneMatch(user, c)) return false;
+    // A ticket explicitly handed to a specific peer is hidden from the others.
+    if (role === 'FIELD_WORKER' && c.assignedFieldAgentId && c.assignedFieldAgentId !== user.userId) return false;
+    if (role === 'DEPT_OFFICER' && c.assignedDeptOfficerId && c.assignedDeptOfficerId !== user.userId) return false;
+    return true;
   }
-  return true;
+  // Triage Officer: scoped to assigned zone (and department, if the account has one).
+  if (role === 'TRIAGE_OFFICER') {
+    if (!zoneMatch(user, c)) return false;
+    if (isServiceDepartment(user.department) && c.department !== user.department) return false;
+    return true;
+  }
+  return false;
 }
 
 export type RealtimeEvent = 'grievance:created' | 'grievance:assigned' | 'grievance:updated';
 
-/** Recipient predicate per event type, honoring strict jurisdiction scoping. */
+/** Recipient predicate per event type, honoring strict dual (department × zone) scoping. */
 export function isEventRecipient(event: RealtimeEvent, user: AuthUser, c: Complaint): boolean {
-  const role = user.role;
-  const isAdminTier = role === 'CABINET' || role === 'SYSTEM_ADMIN';
   switch (event) {
     case 'grievance:created':
-      // New grievance -> matching-jurisdiction triage officers + Cabinet/Admin.
-      return isAdminTier || (role === 'TRIAGE_OFFICER' && jurisdictionMatch(user, c));
+      // New grievance -> matching (department + zone) officers/field + triage-in-zone + Cabinet/Admin.
+      return user.role !== 'CITIZEN' && isComplaintVisibleTo(user, c);
     case 'grievance:assigned':
-      // Assignment -> the exact field agent, supervising dept officers, Cabinet/Admin.
+      // Assignment -> the exact field agent, plus supervising officers + Cabinet/Admin.
       if (user.userId && c.assignedFieldAgentId === user.userId) return true;
-      return isAdminTier || (role === 'DEPT_OFFICER' && jurisdictionMatch(user, c));
+      return user.role !== 'CITIZEN' && isComplaintVisibleTo(user, c);
     case 'grievance:updated':
       // Status/resolution -> the filing citizen + supervising officers + Cabinet/Admin.
-      if (role === 'CITIZEN') return c.citizenUctHash === user.citizenUctHash;
-      if (isAdminTier) return true;
-      return (
-        (role === 'TRIAGE_OFFICER' ||
-          role === 'DEPT_OFFICER' ||
-          role === 'DEPT_HEAD' ||
-          role === 'FIELD_WORKER') &&
-        jurisdictionMatch(user, c)
-      );
+      if (user.role === 'CITIZEN') return c.citizenUctHash === user.citizenUctHash;
+      return isComplaintVisibleTo(user, c);
     default:
       return false;
   }

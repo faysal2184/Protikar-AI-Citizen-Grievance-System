@@ -155,6 +155,17 @@ export interface AiRoutingConfig {
 /** Dhaka city corporation (or non-Dhaka fallback) a grievance is routed to. */
 export type CityCorporation = 'DNCC' | 'DSCC' | 'OTHER';
 
+/** Service department (work-type) — the second strict-isolation axis. */
+export type ServiceDepartment =
+  | 'POWER_DESCO'
+  | 'GAS_TITAS'
+  | 'WATER_WASA'
+  | 'LGD_ROADS'
+  | 'HEALTH'
+  | 'LAND'
+  | 'TRANSPORT_BRTA'
+  | 'GENERAL_ADMIN';
+
 export interface GisJurisdiction {
   jurisdictionCode: string;
   jurisdictionType: 'BBS_ADMIN' | 'CITY_CORP_WARD' | 'WASA_MODS' | 'POWER_FEEDER' | 'ROAD_AUTHORITY';
@@ -289,6 +300,8 @@ export interface Complaint {
   adminGeoCode: string;
   utilityPolygonCode: string;
   h3HexIndex: string;
+  /** Service department (work-type) this grievance belongs to — dual-isolation axis. */
+  department?: ServiceDepartment | null;
   /** Dhaka city corporation this grievance was routed to (strict DNCC/DSCC isolation). */
   cityCorporation?: CityCorporation | null;
   /** Administrative zone, e.g. "Zone-4 (Mirpur)". */

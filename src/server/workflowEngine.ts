@@ -28,6 +28,7 @@ import {
   resolveArbitratorSeat,
   resolveGisJurisdiction,
 } from './organogram.ts';
+import { resolveServiceDepartment } from './serviceTaxonomy.ts';
 
 const SLA_HOURS_BY_TIER: Record<UrgencyTier, number> = {
   P1_EMERGENCY: 4,
@@ -144,7 +145,7 @@ class GrievanceWorkflowStore {
     this.backfillJurisdiction();
   }
 
-  /** Tag any complaint missing (cityCorporation, zone, ward) from its GPS. */
+  /** Tag any complaint missing (department, cityCorporation, zone, ward). */
   private backfillJurisdiction(): void {
     for (const c of this.complaints) {
       if (!c.cityCorporation) {
@@ -152,6 +153,9 @@ class GrievanceWorkflowStore {
         c.cityCorporation = gis.cityCorporation;
         c.zone = gis.zone;
         c.ward = gis.ward;
+      }
+      if (!c.department) {
+        c.department = resolveServiceDepartment(c.agencyCode, `${c.rawTextOriginal} ${c.titleSummary}`);
       }
     }
   }
@@ -598,6 +602,7 @@ class GrievanceWorkflowStore {
         locationLabel: params.locationLabel || params.triage.extractedLocation || gis.nameEn,
         adminGeoCode: gis.bbsGeoCode,
         utilityPolygonCode: gis.jurisdictionCode,
+        department: resolveServiceDepartment(sub.agencyCode, `${params.rawText} ${sub.titleEn}`),
         cityCorporation: gis.cityCorporation,
         zone: gis.zone,
         ward: gis.ward,
