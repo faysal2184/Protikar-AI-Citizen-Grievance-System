@@ -1,9 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
-  Copy,
   Lock,
   RefreshCw,
   Search,
@@ -11,7 +9,7 @@ import {
   Sliders,
   UserCheck,
 } from 'lucide-react';
-import { api, type SpecArtifacts } from '../lib/api';
+import { api } from '../lib/api';
 import type {
   AiRoutingConfig,
   AuditLogEntry,
@@ -46,11 +44,8 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const { t } = useLang();
 
   const [activeTab, setActiveTab] = useState<
-    'verification' | 'ledger' | 'connectors' | 'thresholds' | 'specs'
+    'verification' | 'ledger' | 'connectors' | 'thresholds'
   >('verification');
-  const [specs, setSpecs] = useState<SpecArtifacts | null>(null);
-  const [specTab, setSpecTab] = useState<'prisma' | 'seed' | 'sql' | 'openapi' | 'docker'>('prisma');
-  const [copied, setCopied] = useState(false);
 
   const [ledgerQuery, setLedgerQuery] = useState('');
   const [seatEdits, setSeatEdits] = useState<Record<string, string>>({});
@@ -61,10 +56,6 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
   const [crisisMult, setCrisisMult] = useState(aiConfig.crisisSurgeMultiplier);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-
-  useEffect(() => {
-    api.specs().then(setSpecs).catch(() => setSpecs(null));
-  }, []);
 
   const pendingCount = registeredUsers.filter(
     (u) => u.accountStatus === 'PENDING_ADMIN_APPROVAL'
@@ -136,23 +127,6 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
     }
   };
 
-  const currentSpecContent =
-    specTab === 'prisma'
-      ? specs?.prismaSchema ?? t('Loading Prisma schema...', 'Prisma স্কিমা লোড হচ্ছে...')
-      : specTab === 'seed'
-        ? specs?.prismaSeed ?? t('Loading Prisma seed...', 'Prisma সিড লোড হচ্ছে...')
-        : specTab === 'sql'
-          ? specs?.sqlSchema ?? t('Loading SQL DDL...', 'SQL DDL লোড হচ্ছে...')
-          : specTab === 'openapi'
-            ? specs?.openApiYaml ?? t('Loading OpenAPI...', 'OpenAPI লোড হচ্ছে...')
-            : specs?.dockerComposeYaml ?? t('Loading Docker Compose...', 'Docker Compose লোড হচ্ছে...');
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(currentSpecContent);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#D5E8E0] pb-4">
@@ -172,7 +146,6 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
               ['ledger', t('SHA-256 Ledger', 'SHA-256 লেজার')],
               ['connectors', t('ESB & Doptor Seats', 'ESB ও Doptor আসন')],
               ['thresholds', t('AI & H3 Rules', 'AI ও H3 নিয়ম')],
-              ['specs', t('Prisma & Schemas', 'Prisma ও স্কিমা')],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -530,46 +503,6 @@ export const AdminPortalView: React.FC<AdminPortalViewProps> = ({
             {t('Save Routing Policy', 'রাউটিং নীতি সংরক্ষণ')}
           </button>
         </form>
-      )}
-
-      {activeTab === 'specs' && (
-        <div className="bg-white border border-[#D5E8E0] rounded-xl overflow-hidden">
-          <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  ['prisma', 'Prisma Schema'],
-                  ['seed', 'prisma/seed.ts'],
-                  ['sql', 'PostGIS DDL'],
-                  ['openapi', 'OpenAPI 3.1'],
-                  ['docker', 'Docker Compose'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setSpecTab(key)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md ${
-                    specTab === key ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-200/70'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg inline-flex items-center gap-1.5"
-            >
-              {copied ? <Check className="w-3.5 h-3.5 text-[#006A4E]" /> : <Copy className="w-3.5 h-3.5" />}
-              {copied ? t('Copied', 'কপি হয়েছে') : t('Copy', 'কপি')}
-            </button>
-          </div>
-          <pre className="p-5 text-xs font-mono text-slate-800 bg-slate-50/40 overflow-x-auto max-h-[560px] leading-relaxed">
-            {currentSpecContent}
-          </pre>
-        </div>
       )}
     </div>
   );

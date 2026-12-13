@@ -62,15 +62,6 @@ export interface BootstrapData {
   registeredUsers: RegisteredUserSummary[];
 }
 
-export interface SpecArtifacts {
-  prismaSchema: string;
-  prismaSeed: string;
-  sqlSchema: string;
-  openApiYaml: string;
-  webhookSchemaJson: string;
-  dockerComposeYaml: string;
-}
-
 // Held strictly in JS memory (never localStorage/sessionStorage)
 let inMemoryToken: string | null = null;
 
@@ -169,7 +160,6 @@ export const api = {
       method: 'POST',
     }),
   bootstrap: () => apiJson<BootstrapData>('/api/bootstrap'),
-  specs: () => apiJson<SpecArtifacts>('/api/specs'),
   runAiTriage: (body: {
     rawText: string;
     lat: number;

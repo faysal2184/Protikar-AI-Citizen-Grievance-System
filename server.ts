@@ -1,6 +1,5 @@
 import dotenv from 'dotenv';
 import express, { type Response } from 'express';
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { runMultimodalAiTriage } from './src/server/aiTriageService.ts';
@@ -1304,24 +1303,6 @@ async function startServer() {
       }
     }
   );
-
-  app.get('/api/specs', requireAuth, (_req, res) => {
-    const readSafe = (rel: string) => {
-      try {
-        return fs.readFileSync(path.resolve(process.cwd(), rel), 'utf-8');
-      } catch {
-        return '';
-      }
-    };
-    res.json({
-      prismaSchema: readSafe('prisma/schema.prisma'),
-      prismaSeed: readSafe('prisma/seed.ts'),
-      sqlSchema: readSafe('database/migrations/001_init_postgis_grievance_schema.sql'),
-      openApiYaml: readSafe('contracts/openapi-v1.yaml'),
-      webhookSchemaJson: readSafe('contracts/webhook-events.schema.json'),
-      dockerComposeYaml: readSafe('docker-compose.yml'),
-    });
-  });
 
   // Mount Vite middlewares in dev or serve dist/ in production
   const isProd = process.env.NODE_ENV === 'production';
